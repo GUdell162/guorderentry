@@ -1,0 +1,11 @@
+{
+  "name": "orderdesk",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Wholesale order entry with customer-specific pricing, price list updates, AI order/invoice import and rep commissions.",
+  "scripts": {
+    "start": "node server.js",
+    "seed": "node seed.js"
+  },
+  "engines": { "node": ">=22.13" }
+}

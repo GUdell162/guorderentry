@@ -1,0 +1,32 @@
+# Render Blueprint. In Render: New > Blueprint > pick your GitHub repo.
+#
+# While you are still building: this runs on the FREE plan with demo data that reloads on every start.
+# Free instances have no persistent disk, so anything typed in is lost on each deploy or restart. That is fine for testing.
+#
+# When you are ready for real data: change `plan: free` to `plan: starter`, then uncomment the `disk:` block and
+# the DB_FILE line (and remove SEED_DEMO). Orders, prices and users then survive deploys.
+services:
+  - type: web
+    name: orderdesk
+    runtime: node
+    plan: free
+    buildCommand: "echo no build step"
+    startCommand: node server.js
+    healthCheckPath: /api/me
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      - key: SEED_DEMO
+        value: "1"
+      - key: ADMIN_EMAIL
+        value: admin@example.com
+      - key: ADMIN_PASSWORD
+        sync: false            # Render asks you for this when you create the service
+      - key: ANTHROPIC_API_KEY
+        sync: false            # needed only for reading photos/PDFs/emails; get one at console.anthropic.com
+      # - key: DB_FILE
+      #   value: /var/data/orderdesk.db
+    # disk:
+    #   name: orderdesk-data
+    #   mountPath: /var/data
+    #   sizeGB: 1
