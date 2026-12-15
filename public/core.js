@@ -93,27 +93,56 @@ function mapHeader(r) {
   const m = {};
   r.forEach((c, i) => {
     const t = String(c).toLowerCase().trim(); if (!t) return;
+    if (/^new\b/.test(t) && /(price|cost|whsl|wholesale)/.test(t)) {
+      const k = /salon/.test(t) ? 'new_salon' : 'new_price'; if (m[k] == null) m[k] = i;
+      const d = t.match(/(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})/); if (d && !m.new_eff) { const y = +d[3] < 100 ? 2000 + +d[3] : +d[3]; m.new_eff = `${y}-${String(+d[1]).padStart(2, '0')}-${String(+d[2]).padStart(2, '0')}`; }
+      return;
+    }
     if (m.sku == null && /^(sku|item\s*(#|no\.?|number|code|id)?|code|style(\s*(#|no\.?))?|part\s*(#|no\.?|number)?|product\s*(code|id|#|number)|model(\s*#)?)$/.test(t)) m.sku = i;
     else if (m.name == null && /^(name|description|desc\.?|item\s*name|item\s*description|product(\s*name|\s*description)?|title)$/.test(t)) m.name = i;
     else if (m.upc == null && /^(upc|barcode|ean|gtin)(\s*(code|#))?$/.test(t)) m.upc = i;
     else if (m.msrp == null && /^(msrp|retail|srp|suggested\s*retail|retail\s*price)$/.test(t)) m.msrp = i;
-    else if (m.min_qty == null && /^(min\.?\s*(qty|quantity)|minimum(\s*qty)?|moq|min\s*order\s*qty)$/.test(t)) m.min_qty = i;
-    else if (m.unit == null && /^(uom|unit|unit\s*of\s*measure|pack|case\s*pack)$/.test(t)) m.unit = i;
+    else if (m.min_qty == null && /^(min\.?\s*(qty|quantity)|minimum(\s*qty)?|moq|min\.?\s*order(\s*qty)?)$/.test(t)) m.min_qty = i;
+    else if (m.inner_pack == null && /^(inner\s*pack|inner|inner\s*qty|inner\s*pk)$/.test(t)) m.inner_pack = i;
+    else if (m.case_pack == null && /^(case\s*pack|case\s*qty|case\s*size|cs\s*pack|pack\s*size|master\s*pack|qty\s*(per|\/)\s*case)$/.test(t)) m.case_pack = i;
+    else if (m.pallet_qty == null && /pallet/.test(t)) m.pallet_qty = i;
+    else if (m.size == null && /^(size|sizes|item\s*size|product\s*size|volume|weight|size\s*\/\s*oz)$/.test(t)) m.size = i;
+    else if (m.category == null && /^(category|dept|department|group|line|product\s*line)$/.test(t)) m.category = i;
+    else if (m.salon == null && /salon/.test(t) && /(price|cost|whsl|wholesale|^salon$)/.test(t)) m.salon = i;
+    else if (m.unit == null && /^(uom|unit|unit\s*of\s*measure|u\/m|pack)$/.test(t)) m.unit = i;
   });
   let best = -1, bs = 0;
-  r.forEach((c, i) => { const t = String(c).toLowerCase(); if (!/(price|cost|wholesale|whsl)/.test(t) || /(msrp|retail|srp|suggested|\bmap\b)/.test(t)) return; const s = /(wholesale|whsl|net|your|unit)/.test(t) ? 2 : 1; if (s > bs) { bs = s; best = i; } });
+  r.forEach((c, i) => { const t = String(c).toLowerCase(); if (/^new\b/.test(t.trim()) || !/(price|cost|wholesale|whsl)/.test(t) || /(msrp|retail|srp|suggested|\bmap\b|salon)/.test(t)) return; const sc = /(distributor|dealer)/.test(t) ? 3 : /(wholesale|whsl|net|your|unit)/.test(t) ? 2 : 1; if (sc > bs) { bs = sc; best = i; } });
   if (best >= 0) m.price = best; return m;
 }
-OD.parseTable = text => { // spreadsheet text -> [{sku,name,price,upc,msrp,min_qty,unit}], finding the header row and the columns by name
+OD.parseTable = text => { // spreadsheet text -> [{sku,name,size,unit,case_pack,inner_pack,pallet_qty,price,salon,new_price,new_salon,new_eff,category,no_discount,...}], finding the header row and the columns by name
   let rows = splitRows(text); if (!rows.length) return null;
   let cm = null, hi = -1;
-  for (let i = 0; i < Math.min(rows.length, 12); i++) { const m = mapHeader(rows[i]); if (m.sku != null && m.price != null) { cm = m; hi = i; break; } }
+  for (let i = 0; i < Math.min(rows.length, 30); i++) { const m = mapHeader(rows[i]); if (m.sku != null && m.price != null) { cm = m; hi = i; break; } }
   let body;
   if (cm) body = rows.slice(hi + 1);
   else { const w = Math.max(...rows.slice(0, 5).map(r => r.length)); if (w < 2) return null; body = rows; cm = w >= 3 ? { sku: 0, name: 1, price: w - 1 } : { sku: 0, price: 1 }; }
   const out = [], at = (r, k) => (cm[k] != null ? r[cm[k]] || '' : '');
-  for (const r of body) { const sku = (r[cm.sku] || '').trim(), price = num(r[cm.price]); if (!sku || price == null || price < 0) continue; out.push({ sku, name: at(r, 'name'), price: round2(price), upc: at(r, 'upc'), msrp: num(at(r, 'msrp')), min_qty: num(at(r, 'min_qty')), unit: at(r, 'unit') }); }
+  const pn = v => { const n = num(v); return n != null && n > 0 ? n : null; };
+  let cat = '', nod = false;
+  for (const r of body) {
+    const sku = (r[cm.sku] || '').trim(), price = num(r[cm.price]);
+    if (!sku || price == null || price < 0) {
+      // a section heading row ("HARD WAX BEADS", "WARMERS * No Line Discount"): one text cell, anything else blank or 0
+      const cells = r.map(c => String(c).trim()).filter(c => c && !/^0(\.0+)?$/.test(c));
+      if (cells.length === 1 && /[A-Za-z]/.test(cells[0]) && cm.sku != null) { nod = /no\s*line\s*discount/i.test(cells[0]); cat = cells[0].replace(/\*?\s*no\s*line\s*discount\s*\*?/i, '').replace(/[*]+/g, '').replace(/\s+/g, ' ').trim(); }
+      continue;
+    }
+    const row = { sku, name: at(r, 'name'), size: at(r, 'size'), price: round2(price), upc: at(r, 'upc'), msrp: num(at(r, 'msrp')), min_qty: pn(at(r, 'min_qty')), inner_pack: pn(at(r, 'inner_pack')), case_pack: pn(at(r, 'case_pack')), pallet_qty: pn(at(r, 'pallet_qty')), unit: at(r, 'unit'), salon: num(at(r, 'salon')), category: at(r, 'category') || cat, no_discount: nod };
+    const np = pn(at(r, 'new_price')), ns = pn(at(r, 'new_salon'));
+    if (np) row.new_price = round2(np); if (ns) row.new_salon = round2(ns); if ((np || ns) && cm.new_eff) row.new_eff = cm.new_eff;
+    out.push(row);
+  }
   return out.length ? out : null;
+};
+OD.productLabel = p => { // name + size + UOM + case pack + pallet qty merged into one line: "All Purpose Honee (Soft Wax) 14 oz 24/cs"
+  const u = String(p.unit || '').trim(), showU = u && !/^(ea|each|eaches)$/i.test(u), size = String(p.size || '').trim(), name = String(p.name || '').trim();
+  return [name, size && !name.toLowerCase().replace(/\s+/g, '').includes(size.toLowerCase().replace(/\s+/g, '')) ? size : '', showU ? u : '', p.case_pack > 1 ? p.case_pack + '/cs' : '', p.pallet_qty > 0 ? p.pallet_qty + '/plt' : ''].filter(Boolean).join(' ');
 };
 OD.parseQty = text => { // "SKU qty" rows from a list or spreadsheet -> [{sku, qty}]
   const out = [];
@@ -158,9 +187,10 @@ function render() {
   const on = PARENT[page] || page;
   app.innerHTML = `<div class="top"><span class="brand">Order<i>desk</i></span>${nav.map(n => `<a href="#/${n[0]}" class="${on === n[0] ? 'on' : ''}">${n[1]}</a>`).join('')}<span class="sp"></span><span class="who">${esc(OD.ME.name)} · ${isAdmin() ? 'Agency admin' : 'Salesperson'}</span><button class="btn sm" id="lo">Sign out</button></div><div class="page" id="page"><div class="empty"><span class="spin"></span>Loading…</div></div>`;
   $('#lo').onclick = async () => { await OD.POST('/api/logout'); OD.ME = null; render(); };
-  OD.PAGES[page]($('#page'), arg).catch(OD.fail);
+  const tok = render.n = (render.n || 0) + 1; // ignore errors from a page the user has already left
+  OD.PAGES[page]($('#page'), arg).catch(e => { if (tok === render.n) OD.fail(e); });
 }
 OD.render = render;
-window.addEventListener('hashchange', () => { if (OD.ME) render(); });
+window.addEventListener('hashchange', () => { OD.closeModal(); if (OD.ME) render(); });
 return OD;
 })();

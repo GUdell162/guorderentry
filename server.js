@@ -42,11 +42,17 @@ const str = (v, d = '') => (v == null ? d : String(v).trim());
 const money = L.round2;
 const canSeeCustomer = (u, c) => isAdmin(u) || c.rep_id === u.id;
 
+/* auto PO numbers start with the initials of whoever writes the order: Pam Piacenza -> PP-7K3QX (typed over when the customer supplies their own PO) */
+function repInitials(name) { const w = String(name || '').replace(/[^A-Za-z\s'-]/g, ' ').split(/[\s-]+/).filter(Boolean); return (w.map(x => x[0]).join('').toUpperCase().slice(0, 4)) || 'PO'; }
+function nextPo(writerId) { // random, never repeated: initials of whoever writes the order + 5 random characters
+  const u = writerId ? db.get('SELECT name FROM users WHERE id=?', writerId) : null, pfx = repInitials(u && u.name), A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (;;) { let r = ''; for (let i = 0; i < 5; i++) r += A[Math.floor(Math.random() * A.length)]; const po = pfx + '-' + r; if (!db.get('SELECT 1 x FROM orders WHERE po_number=?', po)) return po; }
+}
 function orderNumber() {
   const r = db.get("SELECT MAX(CAST(SUBSTR(number,5) AS INTEGER)) m FROM orders WHERE number LIKE 'ORD-%'");
   return 'ORD-' + String((r && r.m || 0) + 1).padStart(5, '0');
 }
-const ORDER_SQL = `SELECT o.*,c.name customer_name,c.zip customer_zip,c.rep_id cust_rep,m.name manufacturer_name,m.email manufacturer_email,m.min_order,u.name rep_name
+const ORDER_SQL = `SELECT o.*,c.name customer_name,c.zip customer_zip,c.rep_id cust_rep,m.name manufacturer_name,m.freight_min,m.freight_note,COALESCE(NULLIF((SELECT group_concat(email,',') FROM manufacturer_contacts WHERE manufacturer_id=m.id AND is_order=1 AND email!=''),''),m.email) manufacturer_email,m.min_order,u.name rep_name
   FROM orders o JOIN customers c ON c.id=o.customer_id JOIN manufacturers m ON m.id=o.manufacturer_id LEFT JOIN users u ON u.id=o.rep_id`;
 function loadOrder(id, u) {
   const o = db.get(ORDER_SQL + ' WHERE o.id=?', id);
@@ -75,36 +81,104 @@ route('POST', '/api/logout', ({ req, res }) => {
 route('GET', '/api/me', ({ user }) => user ? { ...user, config: { repPriceEdit: REP_PRICE_EDIT, ai: !!process.env.ANTHROPIC_API_KEY, statuses: STATUSES } } : (() => { throw new HttpError(401, 'Sign in'); })(), true);
 
 /* ----- manufacturers ----- */
-route('GET', '/api/manufacturers', ({ user }) => db.all('SELECT m.*,(SELECT COUNT(*) FROM items WHERE manufacturer_id=m.id AND active=1) item_count,(SELECT COUNT(*) FROM price_lists WHERE manufacturer_id=m.id) list_count FROM manufacturers m WHERE m.active=1 ORDER BY m.name')
+const MFR_NUM = ['min_order', 'commission_rate', 'freight_min', 'salon_multiple', 'deal_cap_pct'];
+const MFR_TEXT = ['code', 'email', 'phone', 'parent_vendor', 'freight_note', 'uom', 'pricing_structure', 'rules', 'address', 'city', 'state', 'zip', 'website', 'notes'];
+const withContacts = list => { const cs = db.all('SELECT * FROM manufacturer_contacts ORDER BY is_order DESC,id'); list.forEach(m => m.contacts = cs.filter(c => c.manufacturer_id === m.id)); return list; };
+route('GET', '/api/manufacturers', ({ user }) => withContacts(db.all('SELECT m.*,(SELECT COUNT(*) FROM items WHERE manufacturer_id=m.id AND active=1) item_count,(SELECT COUNT(*) FROM price_lists WHERE manufacturer_id=m.id) list_count FROM manufacturers m WHERE m.active=1 ORDER BY m.name'))
   .map(m => { if (!isAdmin(user)) delete m.commission_rate; return m; }));
+route('GET', '/api/vendor-groups', () => db.all('SELECT * FROM vendor_groups ORDER BY name'));
+function saveMfr(body, contacts) {
+  const f = [str(body.name), ...MFR_NUM.map(k => L.num(body[k]) || 0), ...MFR_TEXT.map(k => str(body[k]))];
+  const cols = ['name', ...MFR_NUM, ...MFR_TEXT];
+  let id = body.id;
+  if (id) db.run(`UPDATE manufacturers SET ${cols.map(c => c + '=?').join(',')},active=1 WHERE id=?`, ...f, id);
+  else id = Number(db.run(`INSERT INTO manufacturers(${cols.join(',')}) VALUES(${cols.map(() => '?').join(',')})`, ...f).lastInsertRowid);
+  if (Array.isArray(contacts)) {
+    db.run('DELETE FROM manufacturer_contacts WHERE manufacturer_id=?', id);
+    contacts.forEach(c => { if (str(c.name) || str(c.email) || str(c.phone)) db.run('INSERT INTO manufacturer_contacts(manufacturer_id,name,title,email,phone,is_order,note) VALUES(?,?,?,?,?,?,?)', id, str(c.name), str(c.title), str(c.email), str(c.phone), c.is_order ? 1 : 0, str(c.note)); });
+  }
+  return id;
+}
 route('POST', '/api/manufacturers', ({ user, body }) => {
   needAdmin(user);
   if (!str(body.name)) throw bad('Manufacturer name is required');
-  const f = [str(body.name), str(body.code), str(body.email), str(body.phone), L.num(body.min_order) || 0, L.num(body.commission_rate) || 0, str(body.notes)];
-  if (body.id) { db.run('UPDATE manufacturers SET name=?,code=?,email=?,phone=?,min_order=?,commission_rate=?,notes=?,active=1 WHERE id=?', ...f, body.id); return { id: body.id }; }
-  return { id: Number(db.run('INSERT INTO manufacturers(name,code,email,phone,min_order,commission_rate,notes) VALUES(?,?,?,?,?,?,?)', ...f).lastInsertRowid) };
+  return { id: db.tx(() => saveMfr(body, body.contacts)) };
+});
+// bulk import: rows = [{name, ...profile fields, contacts:[{name,title,email,phone,is_order}]}]. Matches existing manufacturers by name.
+route('POST', '/api/manufacturers/import', ({ user, body }) => {
+  needAdmin(user);
+  const rows = Array.isArray(body.rows) ? body.rows : [], mode = body.mode === 'skip' ? 'skip' : 'update'; let added = 0, updated = 0, skipped = 0;
+  db.tx(() => {
+    rows.forEach(r => {
+      if (!str(r.name)) return;
+      const ex = db.get('SELECT * FROM manufacturers WHERE lower(name)=lower(?)', str(r.name));
+      if (ex && mode === 'skip') { skipped++; return; }
+      if (ex) { // keep what is already filled in when the file leaves a field blank
+        const m = { ...r, id: ex.id }; [...MFR_NUM, ...MFR_TEXT].forEach(k => { if (r[k] == null || r[k] === '') m[k] = ex[k]; });
+        saveMfr(m, Array.isArray(r.contacts) && r.contacts.length ? r.contacts : null); updated++;
+      } else { saveMfr(r, r.contacts); added++; }
+    });
+    (Array.isArray(body.groups) ? body.groups : []).forEach(g => { if (str(g.name)) db.run('INSERT OR REPLACE INTO vendor_groups(name,notes) VALUES(?,?)', str(g.name), str(g.notes)); });
+  });
+  return { added, updated, skipped };
 });
 route('DELETE', '/api/manufacturers/:id', ({ user, params }) => { needAdmin(user); db.run('UPDATE manufacturers SET active=0 WHERE id=?', params.id); return { ok: true }; });
 
 /* ----- items ----- */
+const hideCosts = (user, o) => { if (!isAdmin(user)) { delete o.base_price; delete o.salon_price; } return o; };
 route('GET', '/api/items', ({ user, query }) => {
   const resolve = L.priceResolver(Number(query.customer) || 0);
   return db.all('SELECT i.*,m.name manufacturer_name FROM items i JOIN manufacturers m ON m.id=i.manufacturer_id WHERE i.active=1 AND m.active=1 ORDER BY m.name,i.sku').map(p => {
-    const r = resolve(p), out = { ...p, price: r.price, price_source: r.source };
-    if (!isAdmin(user)) delete out.base_price;
-    return out;
+    const r = resolve(p, 1), out = { ...p, label: L.productLabel(p), price: r.price, price_source: r.source, why: isAdmin(user) ? r.why : r.why_short, tiers: r.tiers, tiers_apply: r.tiers_apply };
+    return hideCosts(user, out);
   });
 });
 route('POST', '/api/items', ({ user, body }) => {
   needAdmin(user);
   if (!str(body.sku) || !body.manufacturer_id) throw bad('Manufacturer and SKU are required');
-  const f = [body.manufacturer_id, str(body.sku), str(body.name), str(body.upc), str(body.category), str(body.unit), Math.max(1, parseInt(body.case_pack) || 1), Math.max(0, L.num(body.min_qty) || 1), L.num(body.msrp) || 0, str(body.image_url), L.num(body.base_price) || 0];
+  const f = [body.manufacturer_id, str(body.sku), str(body.name), str(body.upc), str(body.category), str(body.unit), Math.max(1, parseInt(body.case_pack) || 1), Math.max(0, L.num(body.min_qty) || 1), Math.max(1, L.num(body.qty_multiple) || 1), L.num(body.msrp) || 0, str(body.image_url), L.num(body.base_price) || 0, L.num(body.salon_price) || 0, str(body.size), Math.max(0, L.num(body.pallet_qty) || 0), body.no_discount ? 1 : 0];
   try {
-    if (body.id) { db.run('UPDATE items SET manufacturer_id=?,sku=?,name=?,upc=?,category=?,unit=?,case_pack=?,min_qty=?,msrp=?,image_url=?,base_price=?,active=1 WHERE id=?', ...f, body.id); return { id: body.id }; }
-    return { id: Number(db.run('INSERT INTO items(manufacturer_id,sku,name,upc,category,unit,case_pack,min_qty,msrp,image_url,base_price) VALUES(?,?,?,?,?,?,?,?,?,?,?)', ...f).lastInsertRowid) };
-  } catch (e) { throw bad('That manufacturer already has an item with that SKU'); }
+    return db.tx(() => {
+      let id = body.id;
+      if (id) {
+        const old = db.get('SELECT * FROM items WHERE id=?', id);
+        db.run('UPDATE items SET manufacturer_id=?,sku=?,name=?,upc=?,category=?,unit=?,case_pack=?,min_qty=?,qty_multiple=?,msrp=?,image_url=?,base_price=?,salon_price=?,size=?,pallet_qty=?,no_discount=?,active=1 WHERE id=?', ...f, id);
+        if (old) { L.logPrice(id, 'Distributor cost', old.base_price, f[11], 'Edited by hand'); L.logPrice(id, 'Salon cost', old.salon_price || null, f[12] || null, 'Edited by hand'); }
+      } else {
+        id = Number(db.run('INSERT INTO items(manufacturer_id,sku,name,upc,category,unit,case_pack,min_qty,qty_multiple,msrp,image_url,base_price,salon_price,size,pallet_qty,no_discount) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', ...f).lastInsertRowid);
+        if (f[11]) L.logPrice(id, 'Distributor cost', null, f[11], 'New item');
+      }
+      if (Array.isArray(body.tiers)) {
+        db.run('DELETE FROM price_tiers WHERE item_id=?', id);
+        body.tiers.forEach(t => { const q = L.num(t.min_qty), p = L.num(t.price); if (q > 0 && p != null && p >= 0) db.run('INSERT OR REPLACE INTO price_tiers VALUES(?,?,?)', id, q, money(p)); });
+      }
+      return { id };
+    });
+  } catch (e) { if (e instanceof HttpError) throw e; throw bad('That manufacturer already has an item with that SKU'); }
 });
 route('DELETE', '/api/items/:id', ({ user, params }) => { needAdmin(user); db.run('UPDATE items SET active=0 WHERE id=?', params.id); return { ok: true }; });
+route('GET', '/api/items/:id/history', ({ user, params }) => { needAdmin(user); return db.all('SELECT * FROM price_history WHERE item_id=? ORDER BY id DESC LIMIT 40', params.id); });
+
+/* price and check quantities for a set of lines, using the same rules as saving an order */
+route('POST', '/api/quote', ({ user, body }) => {
+  const c = db.get('SELECT * FROM customers WHERE id=? AND active=1', body.customer_id);
+  if (!c || !canSeeCustomer(user, c)) throw bad('Choose a customer');
+  const lines = (Array.isArray(body.lines) ? body.lines : []).slice(0, 500);
+  return { lines: L.quoteLines(c.id, lines).map(q => q && { ...q, why: isAdmin(user) ? q.why : q.why_short, why_short: undefined }) };
+});
+
+/* ----- deals: item deals that apply only when they beat the normal price ----- */
+route('GET', '/api/deals', ({ user }) => { needAdmin(user); return db.all('SELECT d.*,m.name manufacturer_name,i.sku,i.name item_name,i.base_price,i.salon_price FROM deals d JOIN manufacturers m ON m.id=d.manufacturer_id JOIN items i ON i.id=d.item_id ORDER BY m.name,i.sku'); });
+route('POST', '/api/deals', ({ user, body }) => {
+  needAdmin(user);
+  const it = db.get('SELECT * FROM items WHERE id=?', body.item_id); if (!it) throw bad('Choose an item');
+  if (!str(body.name)) throw bad('Name the deal');
+  const price = L.num(body.price) || 0, pct = L.num(body.pct_off_salon) || 0; if (!(price > 0) && !(pct > 0)) throw bad('Enter a deal price or a % off Salon cost');
+  const f = [it.manufacturer_id, it.id, str(body.name), money(price), pct, Math.max(1, L.num(body.min_qty) || 1), str(body.starts), str(body.ends), str(body.note), body.active === 0 ? 0 : 1];
+  if (body.id) { db.run('UPDATE deals SET manufacturer_id=?,item_id=?,name=?,price=?,pct_off_salon=?,min_qty=?,starts=?,ends=?,note=?,active=? WHERE id=?', ...f, body.id); return { id: body.id }; }
+  return { id: Number(db.run('INSERT INTO deals(manufacturer_id,item_id,name,price,pct_off_salon,min_qty,starts,ends,note,active) VALUES(?,?,?,?,?,?,?,?,?,?)', ...f).lastInsertRowid) };
+});
+route('DELETE', '/api/deals/:id', ({ user, params }) => { needAdmin(user); db.run('DELETE FROM deals WHERE id=?', params.id); return { ok: true }; });
 
 /* ----- customers (retailers) ----- */
 route('GET', '/api/customers', ({ user }) => isAdmin(user)
@@ -114,7 +188,7 @@ route('GET', '/api/customers/:id', ({ user, params }) => {
   const c = db.get('SELECT * FROM customers WHERE id=? AND active=1', params.id);
   if (!c || !canSeeCustomer(user, c)) throw notFound();
   c.accounts = db.all('SELECT a.*,m.name manufacturer_name FROM customer_accounts a JOIN manufacturers m ON m.id=a.manufacturer_id WHERE a.customer_id=? ORDER BY m.name', c.id);
-  if (!isAdmin(user)) c.accounts.forEach(a => { delete a.price_list_id; delete a.discount_pct; });
+  if (!isAdmin(user)) c.accounts.forEach(a => { delete a.price_list_id; delete a.discount_pct; delete a.redistributor; delete a.volume_floor; });
   if (isAdmin(user)) c.prices = db.all('SELECT cp.item_id,p.sku,p.name,p.base_price,cp.price,m.name manufacturer_name FROM customer_prices cp JOIN items p ON p.id=cp.item_id JOIN manufacturers m ON m.id=p.manufacturer_id WHERE cp.customer_id=? ORDER BY m.name,p.sku', c.id);
   return c;
 });
@@ -132,7 +206,7 @@ route('POST', '/api/customers', ({ user, body }) => {
       db.run('UPDATE customers SET rep_id=? WHERE id=?', body.rep_id || null, id);
       if (Array.isArray(body.accounts)) {
         db.run('DELETE FROM customer_accounts WHERE customer_id=?', id);
-        body.accounts.forEach(a => { if (a.manufacturer_id) db.run('INSERT OR REPLACE INTO customer_accounts VALUES(?,?,?,?,?,?)', id, a.manufacturer_id, str(a.account_no), a.price_list_id || null, L.num(a.discount_pct) || 0, str(a.terms)); });
+        body.accounts.forEach(a => { if (a.manufacturer_id) db.run('INSERT OR REPLACE INTO customer_accounts(customer_id,manufacturer_id,account_no,price_list_id,discount_pct,terms,price_level,redistributor,volume_floor,instructions) VALUES(?,?,?,?,?,?,?,?,?,?)', id, a.manufacturer_id, str(a.account_no), a.price_list_id || null, L.num(a.discount_pct) || 0, str(a.terms), a.price_level === 'Salon' ? 'Salon' : 'Distributor', a.redistributor ? 1 : 0, a.volume_floor ? 1 : 0, str(a.instructions)); });
       }
       if (Array.isArray(body.prices)) {
         db.run('DELETE FROM customer_prices WHERE customer_id=?', id);
@@ -178,14 +252,14 @@ route('DELETE', '/api/pricelists/:id', ({ user, params }) => { needAdmin(user); 
 route('POST', '/api/pricelists/:id/item', ({ user, params, body }) => {
   needAdmin(user);
   if (body.remove) db.run('DELETE FROM price_list_items WHERE list_id=? AND item_id=?', params.id, body.item_id);
-  else db.run('INSERT OR REPLACE INTO price_list_items VALUES(?,?,?)', params.id, body.item_id, money(body.price));
+  else { const lst = db.get('SELECT name FROM price_lists WHERE id=?', params.id), was = db.get('SELECT price FROM price_list_items WHERE list_id=? AND item_id=?', params.id, body.item_id); db.run('INSERT OR REPLACE INTO price_list_items VALUES(?,?,?)', params.id, body.item_id, money(body.price)); L.logPrice(body.item_id, 'List: ' + (lst ? lst.name : params.id), was ? was.price : null, money(body.price), 'Edited by hand'); }
   return { ok: true };
 });
 
 /* price updates: preview, then apply. Works on a manufacturer's base prices or on one of its lists. */
 function priceTarget(body) {
   const target = String(body.target);
-  if (target === 'base' || target === 'new') {
+  if (target === 'base' || target === 'salon' || target === 'new') {
     const mfrId = Number(body.manufacturer_id);
     if (!db.get('SELECT 1 x FROM manufacturers WHERE id=?', mfrId)) throw bad('Choose a manufacturer');
     return { mfrId, target };
@@ -199,27 +273,61 @@ route('POST', '/api/prices/apply', ({ user, body }) => {
   const t = priceTarget(body), d = L.diffPrices(t.mfrId, t.target, body.rows || [], body.adjust);
   return db.tx(() => {
     const ids = new Map(db.all('SELECT id,sku FROM items WHERE manufacturer_id=?', t.mfrId).map(p => [L.nsku(p.sku), p.id]));
-    let listId = t.listId || null, n = 0;
+    let listId = t.listId || null, n = 0, ns = 0, listName = '';
+    const kind = t.target === 'salon' ? 'Salon cost' : 'Distributor cost';
     if (t.target === 'new') {
       if (!str(body.newName)) throw bad('Name the new price list');
-      listId = Number(db.run('INSERT INTO price_lists(manufacturer_id,name,effective,note) VALUES(?,?,?,?)', t.mfrId, str(body.newName), str(body.effective, L.today()), 'Imported ' + L.today()).lastInsertRowid);
-    } else if (listId && body.effective) db.run('UPDATE price_lists SET effective=? WHERE id=?', body.effective, listId);
-    const create = r => { // a SKU new to this manufacturer becomes an item; this price is its base price
-      const id = Number(db.run('INSERT INTO items(manufacturer_id,sku,name,upc,unit,min_qty,msrp,base_price) VALUES(?,?,?,?,?,?,?,?)', t.mfrId, r.sku, r.name || r.sku, r.upc || '', r.unit || '', r.min_qty || 1, r.msrp || 0, r.price).lastInsertRowid);
-      ids.set(L.nsku(r.sku), id); return id;
+      listId = Number(db.run('INSERT INTO price_lists(manufacturer_id,name,effective,note) VALUES(?,?,?,?)', t.mfrId, str(body.newName), str(body.effective, L.today()), 'Imported ' + L.today()).lastInsertRowid); listName = str(body.newName);
+    } else if (listId) { const l = db.get('SELECT name FROM price_lists WHERE id=?', listId); listName = l ? l.name : ''; if (body.effective) db.run('UPDATE price_lists SET effective=? WHERE id=?', body.effective, listId); }
+    const src = 'Price update ' + L.today();
+    const create = r => { // a SKU new to this manufacturer becomes an item; this price is its Distributor cost (or its Salon cost on a Salon update)
+      const salonOnly = t.target === 'salon';
+      const id = Number(db.run('INSERT INTO items(manufacturer_id,sku,name,upc,unit,min_qty,msrp,base_price,salon_price) VALUES(?,?,?,?,?,?,?,?,?)', t.mfrId, r.sku, r.name || r.sku, r.upc || '', r.unit || '', r.min_qty || 1, r.msrp || 0, salonOnly ? 0 : r.price, salonOnly ? r.price : 0).lastInsertRowid);
+      ids.set(L.nsku(r.sku), id); L.logPrice(id, kind, null, r.price, 'New item. ' + src); return id;
     };
-    for (const r of d.changed) {
-      const id = ids.get(L.nsku(r.sku)); if (!id) continue;
-      if (listId) db.run('INSERT OR REPLACE INTO price_list_items VALUES(?,?,?)', listId, id, r.price); else db.run('UPDATE items SET base_price=? WHERE id=?', r.price, id);
-      n++;
-    }
+    const setPrice = (id, r) => {
+      if (listId) { const was = db.get('SELECT price FROM price_list_items WHERE list_id=? AND item_id=?', listId, id); db.run('INSERT OR REPLACE INTO price_list_items VALUES(?,?,?)', listId, id, r.price); L.logPrice(id, 'List: ' + listName, was ? was.price : null, r.price, src); }
+      else if (t.target === 'salon') { const was = db.get('SELECT salon_price p FROM items WHERE id=?', id); db.run('UPDATE items SET salon_price=? WHERE id=?', r.price, id); L.logPrice(id, 'Salon cost', was && was.p > 0 ? was.p : null, r.price, src); }
+      else { const was = db.get('SELECT base_price p FROM items WHERE id=?', id); db.run('UPDATE items SET base_price=? WHERE id=?', r.price, id); L.logPrice(id, 'Distributor cost', was ? was.p : null, r.price, src); }
+    };
+    for (const r of d.changed) { const id = ids.get(L.nsku(r.sku)); if (!id) continue; setPrice(id, r); n++; }
     if (body.addNew !== false) for (const r of d.added) {
-      const id = ids.get(L.nsku(r.sku)) || create(r);
-      if (listId) db.run('INSERT OR REPLACE INTO price_list_items VALUES(?,?,?)', listId, id, r.price);
+      const had = ids.get(L.nsku(r.sku)), id = had || create(r);
+      if (had || listId) { if (had && !listId && t.target !== 'salon') { /* SKU exists but had no price yet */ } setPrice(id, r); }
       n++;
     }
     if (body.removeMissing && listId) for (const r of d.missing) { const id = ids.get(L.nsku(r.sku)); if (id) db.run('DELETE FROM price_list_items WHERE list_id=? AND item_id=?', listId, id); }
-    return { updated: n, listId };
+    // product details that come with the price list (size, UOM, case pack, inner pack, pallet qty, minimum, category): keep the item records in step with the file
+    let nd = 0;
+    if (body.updateDetails !== false) for (const r of body.rows || []) {
+      const id = ids.get(L.nsku(r.sku)); if (!id) continue; const sets = [], vals = [];
+      const put = (col, v) => { if (v !== '' && v != null) { sets.push(col + '=?'); vals.push(v); } };
+      put('size', str(r.size)); put('unit', str(r.unit)); put('upc', str(r.upc)); put('category', str(r.category));
+      const cp = L.num(r.case_pack), ip = L.num(r.inner_pack), pq = L.num(r.pallet_qty), mq = L.num(r.min_qty);
+      if (cp > 0) put('case_pack', Math.round(cp)); if (ip > 0) put('qty_multiple', ip); if (pq > 0) put('pallet_qty', pq); if (mq > 0) put('min_qty', mq);
+      if (r.no_discount) put('no_discount', 1);
+      if (sets.length) { db.run(`UPDATE items SET ${sets.join(',')} WHERE id=?`, ...vals, id); nd++; }
+    }
+    // a file with both a Distributor and a Salon column (GiGi, for example) can update Salon costs in the same pass
+    if (body.withSalon && t.target === 'base') {
+      const mult = 1 + (Number(body.adjust) || 0) / 100;
+      for (const r of body.rows || []) {
+        const sp = L.num(r.salon); const id = ids.get(L.nsku(r.sku)); if (!id || !(sp > 0)) continue;
+        const was = db.get('SELECT salon_price p FROM items WHERE id=?', id), np = L.round2(sp * mult);
+        if (!was || Math.abs(was.p - np) > 0.004) { db.run('UPDATE items SET salon_price=? WHERE id=?', np, id); L.logPrice(id, 'Salon cost', was && was.p > 0 ? was.p : null, np, src); ns++; }
+      }
+    }
+    // a file can also carry NEW costs with an effective date ("New Dealer Cost Eff. 08.15.26"): apply them now if the date has passed, otherwise schedule them
+    let nn = 0, sched = 0;
+    if (body.withNew && t.target === 'base') for (const r of body.rows || []) {
+      const id = ids.get(L.nsku(r.sku)); const eff = str(r.new_eff) || L.today(); if (!id) continue;
+      for (const [kind, v] of [['Distributor cost', L.num(r.new_price)], ['Salon cost', L.num(r.new_salon)]]) {
+        if (!(v > 0)) continue; const np = L.round2(v * (1 + (Number(body.adjust) || 0) / 100));
+        if (eff <= L.today()) { const col = kind === 'Salon cost' ? 'salon_price' : 'base_price', was = db.get(`SELECT ${col} p FROM items WHERE id=?`, id); db.run(`UPDATE items SET ${col}=? WHERE id=?`, np, id); L.logPrice(id, kind, was && was.p > 0 ? was.p : null, np, 'New cost effective ' + eff); nn++; }
+        else { db.run('DELETE FROM price_changes WHERE item_id=? AND kind=? AND effective=?', id, kind, eff); db.run('INSERT INTO price_changes(item_id,kind,new_price,effective,source) VALUES(?,?,?,?,?)', id, kind, np, eff, src); sched++; }
+      }
+    }
+    return { updated: n, salonUpdated: ns, detailsUpdated: nd, newApplied: nn, scheduled: sched, listId };
   });
 });
 
@@ -247,6 +355,7 @@ route('POST', '/api/rates', ({ user, body }) => {
 });
 
 /* ----- orders: one order per manufacturer ----- */
+route('GET', '/api/next-po', ({ user, query }) => ({ po: nextPo(user.id) }));
 route('GET', '/api/orders', ({ user, query }) => {
   const w = [], p = [];
   if (!isAdmin(user)) { w.push('(o.rep_id=? OR c.rep_id=?)'); p.push(user.id, user.id); }
@@ -267,7 +376,7 @@ function upsertOrder(user, b) {
   if (!c || !canSeeCustomer(user, c)) throw bad('Choose a customer');
   const m = db.get('SELECT * FROM manufacturers WHERE id=? AND active=1', b.manufacturer_id);
   if (!m) throw bad('Choose a manufacturer');
-  const resolve = L.priceResolver(c.id), allowEdit = isAdmin(user) || REP_PRICE_EDIT;
+  const allowEdit = isAdmin(user) || REP_PRICE_EDIT;
   const acct = db.get('SELECT * FROM customer_accounts WHERE customer_id=? AND manufacturer_id=?', c.id, m.id) || {};
   let ex = null;
   if (b.id) {
@@ -276,14 +385,19 @@ function upsertOrder(user, b) {
     if (!isAdmin(user) && ex.rep_id !== user.id && cc.rep_id !== user.id) throw forbidden();
     if (!isAdmin(user) && !EDITABLE.includes(ex.status)) throw bad('This order has already been sent. Ask the agency office to change it.');
   }
-  const summary = b.order_type === 'summary', prepared = []; let sub = 0;
+  const summary = b.order_type === 'summary', prepared = [], warnings = []; let sub = 0;
   if (summary) sub = money(L.num(b.summary_total) || 0);
-  else for (const l of (Array.isArray(b.lines) ? b.lines : [])) {
-    const qty = L.num(l.qty); if (!(qty > 0)) throw bad('Every line needs a quantity');
-    const it = l.item_id ? db.get('SELECT * FROM items WHERE id=?', l.item_id) : null;
-    if (!it || it.manufacturer_id !== m.id) throw bad('Item ' + str(l.sku) + ' does not belong to ' + m.name);
-    const sys = resolve(it), manual = allowEdit && !!l.manual && L.num(l.price) != null, price = manual ? money(l.price) : sys.price;
-    sub += qty * price; prepared.push([it, qty, price, manual ? 'Edited' : sys.source, manual ? 1 : 0, str(l.note)]);
+  else {
+    const ls = Array.isArray(b.lines) ? b.lines : [];
+    ls.forEach(l => { if (!(L.num(l.qty) > 0)) throw bad('Every line needs a quantity'); });
+    const quotes = L.quoteLines(c.id, ls.map(l => ({ item_id: l.item_id, qty: l.qty })));
+    ls.forEach((l, i) => {
+      const q = quotes[i];
+      if (!q || db.get('SELECT manufacturer_id x FROM items WHERE id=?', l.item_id).x !== m.id) throw bad('Item ' + str(l.sku) + ' does not belong to ' + m.name);
+      const manual = allowEdit && !!l.manual && L.num(l.price) != null, price = manual ? money(l.price) : q.price;
+      sub += q.qty * price; if (q.flag) warnings.push(q.sku + ': ' + q.flag);
+      prepared.push([{ id: q.item_id, sku: q.sku, name: L.productLabel(db.get('SELECT * FROM items WHERE id=?', q.item_id)) }, q.qty, price, manual ? 'Edited' : q.price_source, manual ? 1 : 0, str(l.note), q.flag]);
+    });
   }
   sub = money(sub);
   const needsInfo = !str(b.buyer_name) || (summary ? !(sub > 0) : !prepared.length);
@@ -299,10 +413,10 @@ function upsertOrder(user, b) {
     db.run('DELETE FROM order_lines WHERE order_id=?', id);
   } else {
     number = orderNumber();
-    id = Number(db.run('INSERT INTO orders(customer_id,manufacturer_id,rep_id,buyer_name,order_date,ship_date,cancel_date,ship_method,terms,backorder,instructions,order_type,summary_total,status,subtotal,po_number,number,source,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', ...f, str(b.po_number) || number, number, str(b.source, 'manual'), Date.now()).lastInsertRowid);
+    id = Number(db.run('INSERT INTO orders(customer_id,manufacturer_id,rep_id,buyer_name,order_date,ship_date,cancel_date,ship_method,terms,backorder,instructions,order_type,summary_total,status,subtotal,po_number,number,source,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', ...f, str(b.po_number) || nextPo(user.id), number, str(b.source, 'manual'), Date.now()).lastInsertRowid);
   }
-  prepared.forEach(([it, qty, price, src, man, note]) => db.run('INSERT INTO order_lines(order_id,item_id,sku,name,qty,price,price_source,manual,note) VALUES(?,?,?,?,?,?,?,?,?)', id, it.id, it.sku, it.name, qty, price, src, man, note));
-  return { id, number, status, manufacturer: m.name };
+  prepared.forEach(([it, qty, price, src, man, note, flag]) => db.run('INSERT INTO order_lines(order_id,item_id,sku,name,qty,price,price_source,manual,note,flag) VALUES(?,?,?,?,?,?,?,?,?,?)', id, it.id, it.sku, it.name, qty, price, src, man, note, flag));
+  return { id, number, status, manufacturer: m.name, warnings };
 }
 route('POST', '/api/orders', ({ user, body }) => db.tx(() => upsertOrder(user, body)));
 route('POST', '/api/orders/batch', ({ user, body }) => {

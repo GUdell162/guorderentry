@@ -100,6 +100,43 @@ CREATE INDEX IF NOT EXISTS ix_inv_check ON invoices(check_id);
 
 const MIGRATIONS = [
   // 'ALTER TABLE customers ADD COLUMN region TEXT NOT NULL DEFAULT ""',
+  // manufacturer profile: parent vendor, freight, UOM, pricing structure, rules, full address
+  `ALTER TABLE manufacturers ADD COLUMN parent_vendor TEXT NOT NULL DEFAULT '';
+   ALTER TABLE manufacturers ADD COLUMN freight_min REAL NOT NULL DEFAULT 0;
+   ALTER TABLE manufacturers ADD COLUMN freight_note TEXT NOT NULL DEFAULT '';
+   ALTER TABLE manufacturers ADD COLUMN uom TEXT NOT NULL DEFAULT '';
+   ALTER TABLE manufacturers ADD COLUMN pricing_structure TEXT NOT NULL DEFAULT '';
+   ALTER TABLE manufacturers ADD COLUMN rules TEXT NOT NULL DEFAULT '';
+   ALTER TABLE manufacturers ADD COLUMN address TEXT NOT NULL DEFAULT '';
+   ALTER TABLE manufacturers ADD COLUMN city TEXT NOT NULL DEFAULT '';
+   ALTER TABLE manufacturers ADD COLUMN state TEXT NOT NULL DEFAULT '';
+   ALTER TABLE manufacturers ADD COLUMN zip TEXT NOT NULL DEFAULT '';
+   ALTER TABLE manufacturers ADD COLUMN website TEXT NOT NULL DEFAULT '';`,
+  // several contacts per manufacturer; is_order marks who orders are submitted to
+  `CREATE TABLE manufacturer_contacts(id INTEGER PRIMARY KEY, manufacturer_id INTEGER NOT NULL REFERENCES manufacturers(id) ON DELETE CASCADE,
+     name TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', is_order INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '');
+   CREATE INDEX idx_mc_mfr ON manufacturer_contacts(manufacturer_id);
+   CREATE TABLE vendor_groups(name TEXT PRIMARY KEY, notes TEXT NOT NULL DEFAULT '');`,
+  // pricing rules: Salon cost beside Distributor cost (items.base_price), order multiples, volume tiers, deals, price history
+  `ALTER TABLE items ADD COLUMN salon_price REAL NOT NULL DEFAULT 0;
+   ALTER TABLE items ADD COLUMN qty_multiple REAL NOT NULL DEFAULT 1;
+   ALTER TABLE manufacturers ADD COLUMN salon_multiple REAL NOT NULL DEFAULT 0;
+   ALTER TABLE manufacturers ADD COLUMN deal_cap_pct REAL NOT NULL DEFAULT 0;
+   ALTER TABLE customer_accounts ADD COLUMN price_level TEXT NOT NULL DEFAULT 'Distributor';
+   ALTER TABLE customer_accounts ADD COLUMN redistributor INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE customer_accounts ADD COLUMN volume_floor INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE customer_accounts ADD COLUMN instructions TEXT NOT NULL DEFAULT '';
+   ALTER TABLE order_lines ADD COLUMN flag TEXT NOT NULL DEFAULT '';
+   CREATE TABLE price_tiers(item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, min_qty REAL NOT NULL, price REAL NOT NULL, PRIMARY KEY(item_id,min_qty));
+   CREATE TABLE deals(id INTEGER PRIMARY KEY, manufacturer_id INTEGER NOT NULL REFERENCES manufacturers(id) ON DELETE CASCADE, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+     name TEXT NOT NULL DEFAULT '', price REAL NOT NULL DEFAULT 0, pct_off_salon REAL NOT NULL DEFAULT 0, min_qty REAL NOT NULL DEFAULT 1, starts TEXT NOT NULL DEFAULT '', ends TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1);
+   CREATE TABLE price_history(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, kind TEXT NOT NULL, old_price REAL, new_price REAL NOT NULL, changed TEXT NOT NULL, source TEXT NOT NULL DEFAULT '');
+   CREATE INDEX idx_ph_item ON price_history(item_id);`,
+  // product details from manufacturer price lists, items exempt from account % discounts, and scheduled price changes
+  `ALTER TABLE items ADD COLUMN size TEXT NOT NULL DEFAULT '';
+   ALTER TABLE items ADD COLUMN pallet_qty REAL NOT NULL DEFAULT 0;
+   ALTER TABLE items ADD COLUMN no_discount INTEGER NOT NULL DEFAULT 0;
+   CREATE TABLE price_changes(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, kind TEXT NOT NULL, new_price REAL NOT NULL, effective TEXT NOT NULL, source TEXT NOT NULL DEFAULT '');`,
 ];
 let v = db.prepare('PRAGMA user_version').get().user_version;
 while (v < MIGRATIONS.length) { db.exec(MIGRATIONS[v]); v++; db.exec('PRAGMA user_version=' + v); }

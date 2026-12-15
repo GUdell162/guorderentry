@@ -12,7 +12,7 @@ services:
     plan: free
     buildCommand: "echo no build step"
     startCommand: node server.js
-    healthCheckPath: /api/me
+    healthCheckPath: /
     envVars:
       - key: NODE_VERSION
         value: 22

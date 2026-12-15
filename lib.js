@@ -12,12 +12,38 @@ const num = v => {
 const today = () => new Date().toISOString().slice(0, 10);
 
 /* ---------------- pricing ----------------
-   For a store buying an item from a manufacturer, highest priority first:
-   1. the store's own price for that item
-   2. the price on the store's price list with that manufacturer, less its % discount
-   3. the item's base price, less the same discount                                  */
+   Terms: Distributor cost = items.base_price. Salon cost = items.salon_price (or Distributor cost x the manufacturer's "Salon multiple").
+   Each store has an account per manufacturer: price level (Distributor or Salon), price list, % discount, and flags.
+   For one item and one quantity the price comes from, in this order:
+   1. Contract price: the store's own price for the item. It beats volume pricing and the price list.
+   2. Otherwise the starting price: the store's price list price, or the Salon cost (Salon accounts), or the Distributor cost, less the account's % discount.
+   3. Volume tiers (Distributor-level accounts that are not redistributors): the best tier for the item's TOTAL quantity on the order (duplicate lines merge).
+      Accounts flagged "lowest volume price" always get the lowest tier, whatever the quantity.
+   4. Deals: used only if they are lower than the result above. Deals never stack. A manufacturer's "deal cap" stops a deal going more than N% under Salon cost.
+   Edit this function if your rules differ. `why` explains the price in words; `why_short` is the same without cost figures, for salespeople. */
+/* One product line from the separate columns manufacturers supply: "All Purpose Honee (Soft Wax) 14 oz 24/cs" */
+function productLabel(p) {
+  const u = String(p.unit || '').trim(), showU = u && !/^(ea|each|eaches)$/i.test(u);
+  const size = String(p.size || '').trim(), name = String(p.name || '').trim();
+  return [name, size && !name.toLowerCase().replace(/\s+/g, '').includes(size.toLowerCase().replace(/\s+/g, '')) ? size : '', showU ? u : '', p.case_pack > 1 ? p.case_pack + '/cs' : '', p.pallet_qty > 0 ? p.pallet_qty + '/plt' : ''].filter(Boolean).join(' ');
+}
+/* price changes scheduled for a date (for example "new cost effective 8/15") take effect on that date */
+function applyDuePriceChanges() {
+  const due = db.all('SELECT * FROM price_changes WHERE effective<=? ORDER BY effective,id', today());
+  if (!due.length) return;
+  db.tx(() => due.forEach(c => {
+    const col = c.kind === 'Salon cost' ? 'salon_price' : 'base_price', it = db.get(`SELECT ${col} p FROM items WHERE id=?`, c.item_id);
+    if (it) { db.run(`UPDATE items SET ${col}=? WHERE id=?`, c.new_price, c.item_id); logPrice(c.item_id, c.kind, it.p > 0 ? it.p : null, c.new_price, 'Scheduled change effective ' + c.effective + (c.source ? '. ' + c.source : '')); }
+    db.run('DELETE FROM price_changes WHERE id=?', c.id);
+  }));
+}
 function priceResolver(customerId) {
-  const own = new Map(), accts = new Map(), lists = new Map();
+  applyDuePriceChanges();
+  const own = new Map(), accts = new Map(), lists = new Map(), tiers = new Map(), deals = new Map(), mfrs = new Map();
+  db.all('SELECT id,salon_multiple,deal_cap_pct FROM manufacturers').forEach(m => mfrs.set(m.id, m));
+  db.all('SELECT item_id,min_qty,price FROM price_tiers ORDER BY min_qty').forEach(t => (tiers.get(t.item_id) || tiers.set(t.item_id, []).get(t.item_id)).push(t));
+  const td = today();
+  db.all("SELECT * FROM deals WHERE active=1 AND (starts='' OR starts<=?) AND (ends='' OR ends>=?)", td, td).forEach(d => (deals.get(d.item_id) || deals.set(d.item_id, []).get(d.item_id)).push(d));
   if (customerId) {
     db.all('SELECT item_id,price FROM customer_prices WHERE customer_id=?', customerId).forEach(r => own.set(r.item_id, r.price));
     db.all('SELECT a.*,l.name list_name FROM customer_accounts a LEFT JOIN price_lists l ON l.id=a.price_list_id WHERE a.customer_id=?', customerId).forEach(a => {
@@ -28,13 +54,74 @@ function priceResolver(customerId) {
       }
     });
   }
-  return item => {
-    if (own.has(item.id)) return { price: own.get(item.id), source: 'Customer price' };
-    const a = accts.get(item.manufacturer_id), mult = 1 - ((a && a.discount_pct) || 0) / 100, disc = a && a.discount_pct ? ` -${a.discount_pct}%` : '';
-    const lp = a && a.price_list_id && lists.get(a.price_list_id);
-    if (lp && lp.has(item.id)) return { price: round2(lp.get(item.id) * mult), source: a.list_name + disc };
-    return { price: round2(item.base_price * mult), source: 'Base price' + disc };
+  const $ = n => '$' + (Number(n) || 0).toFixed(2);
+  const resolve = (item, qty = 1) => {
+    const m = mfrs.get(item.manufacturer_id) || {}, a = accts.get(item.manufacturer_id), level = a && a.price_level === 'Salon' ? 'Salon' : 'Distributor';
+    const salon = item.salon_price > 0 ? item.salon_price : (m.salon_multiple > 0 && item.base_price > 0 ? round2(item.base_price * m.salon_multiple) : 0);
+    const dist = item.base_price > 0 ? item.base_price : (item.salon_price > 0 && m.salon_multiple > 0 ? round2(item.salon_price / m.salon_multiple) : 0);
+    const exempt = !!item.no_discount, disc = exempt ? 0 : (a && a.discount_pct) || 0, mult = 1 - disc / 100, dtag = disc ? ` -${disc}%` : '', dwhy = disc ? ` less ${disc}% account discount` : (exempt && a && a.discount_pct ? ' (no line discount on this item)' : '');
+    const tl = (tiers.get(item.id) || []).map(t => ({ min_qty: t.min_qty, price: t.price }));
+    const why = [], short = []; let price, source;
+    if (own.has(item.id)) { price = own.get(item.id); source = 'Contract price'; why.push(`Contract price ${$(price)} set for this store`); short.push('Contract price'); }
+    else {
+      const lp = a && a.price_list_id && lists.get(a.price_list_id);
+      if (lp && lp.has(item.id)) { price = round2(lp.get(item.id) * mult); source = a.list_name + dtag; why.push(`Price list "${a.list_name}" ${$(lp.get(item.id))}${dwhy}`); short.push(`Price list ${a.list_name}${dtag}`); }
+      else if (level === 'Salon' && salon > 0) { price = round2(salon * mult); source = 'Salon cost' + dtag; why.push(`Salon account: Salon cost ${$(salon)}${dwhy}`); short.push('Salon price' + dtag); }
+      else { price = round2(dist * mult); source = 'Distributor cost' + dtag; why.push((level === 'Salon' ? 'Salon account but no Salon cost is set, so Distributor cost ' : 'Distributor cost ') + $(dist) + dwhy); short.push(level === 'Salon' ? 'Standard price' + dtag : 'Distributor price' + dtag); }
+      if (tl.length) {
+        if (level === 'Salon') { why.push('Volume tiers apply to Distributor accounts only'); }
+        else if (a && a.redistributor) { why.push('Redistributor account: volume pricing does not apply'); short.push('Redistributor: no volume pricing'); }
+        else {
+          const best = a && a.volume_floor ? tl.reduce((x, y) => (y.price < x.price ? y : x)) : [...tl].reverse().find(t => qty >= t.min_qty);
+          if (best && best.price < price - 0.004) {
+            const old = source; price = best.price; source = `Volume ${best.min_qty}+`;
+            why.push(a && a.volume_floor ? `Lowest volume price ${$(best.price)} (${best.min_qty}+) applies at any quantity for this account; beats ${old}` : `Volume tier ${best.min_qty}+ ${$(best.price)}: ${qty} units of this item on the order; beats ${old}`);
+            short.push(a && a.volume_floor ? `Lowest volume price (${best.min_qty}+)` : `Volume tier ${best.min_qty}+ (${qty} units)`);
+          } else if (!best) why.push(`Volume pricing starts at ${tl[0].min_qty} units (${qty} on this order)`);
+        }
+      }
+    }
+    // deals: only if lower; never stacked
+    let bestDeal = null; const skipped = [];
+    for (const d of deals.get(item.id) || []) {
+      if (qty < d.min_qty) { skipped.push(`needs ${d.min_qty}+ units`); continue; }
+      let dp = d.price > 0 ? d.price : (salon > 0 && d.pct_off_salon > 0 ? round2(salon * (1 - d.pct_off_salon / 100)) : 0); if (!dp) continue;
+      if (m.deal_cap_pct > 0 && salon > 0) dp = Math.max(dp, round2(salon * (1 - m.deal_cap_pct / 100)));
+      if (dp < price - 0.004) { if (!bestDeal || dp < bestDeal.price) bestDeal = { name: d.name, price: dp }; } else skipped.push(`${d.name} ${$(dp)} does not beat ${$(price)}`);
+    }
+    if (bestDeal) { why.push(`Deal "${bestDeal.name}" ${$(bestDeal.price)} beats ${source} ${$(price)}. Deals do not stack with other discounts`); short.push(`Deal: ${bestDeal.name}`); price = bestDeal.price; source = 'Deal: ' + bestDeal.name; }
+    else if (skipped.length) why.push('Deal not used: ' + skipped.join('; '));
+    return { price: round2(price), source, why: why.join('. '), why_short: short.join('. '), tiers: tl, tiers_apply: level !== 'Salon' && !(a && a.redistributor), level };
   };
+  return resolve;
+}
+
+/* ---------------- order quantity rules ----------------
+   An item can have a minimum quantity and an order multiple (inner pack / case). An order below the minimum, or between multiples,
+   is raised to the next valid quantity and flagged so someone reviews it. */
+function checkQty(item, qty) {
+  const min = item.min_qty > 1 ? item.min_qty : 0, mult = item.qty_multiple > 1 ? item.qty_multiple : 0; let q = qty; const why = [];
+  if (min && q < min) { q = min; why.push(`minimum is ${min}`); }
+  if (mult && q % mult !== 0) { q = Math.ceil(q / mult) * mult; why.push(`sold in multiples of ${mult}`); }
+  return { qty: q, flag: q !== qty ? `Raised from ${qty} to ${q}: ${why.join(', ')}. Please review.` : '' };
+}
+
+/* price a set of order lines [{item_id, qty}] for one store. Duplicate SKUs on the order are merged for volume tiers. */
+function quoteLines(customerId, lines) {
+  const resolve = priceResolver(customerId), items = new Map(), out = [];
+  lines.forEach(l => { if (l.item_id && !items.has(l.item_id)) items.set(l.item_id, db.get('SELECT * FROM items WHERE id=?', l.item_id)); });
+  const adj = lines.map(l => { const it = items.get(l.item_id); return it ? checkQty(it, num(l.qty) > 0 ? num(l.qty) : 0) : { qty: num(l.qty) || 0, flag: '' }; });
+  const total = new Map(); lines.forEach((l, i) => total.set(l.item_id, (total.get(l.item_id) || 0) + adj[i].qty));
+  lines.forEach((l, i) => {
+    const it = items.get(l.item_id); if (!it) return out.push(null);
+    const r = resolve(it, total.get(l.item_id));
+    out.push({ item_id: it.id, sku: it.sku, qty: adj[i].qty, flag: adj[i].flag, price: r.price, price_source: r.source, why: r.why, why_short: r.why_short, tiers: r.tiers, total_qty: total.get(l.item_id) });
+  });
+  return out;
+}
+function logPrice(itemId, kind, oldP, newP, source) {
+  if (newP == null || (oldP != null && Math.abs(oldP - newP) < 0.004)) return;
+  db.run('INSERT INTO price_history(item_id,kind,old_price,new_price,changed,source) VALUES(?,?,?,?,?,?)', itemId, kind, oldP == null ? null : oldP, newP, today(), source || '');
 }
 
 /* ---------------- price list diff (one manufacturer at a time) ----------------
@@ -44,6 +131,7 @@ function diffPrices(mfrId, target, rows, adjustPct) {
   const bySku = new Map(items.map(p => [nsku(p.sku), p]));
   const cur = new Map();
   if (target === 'base') items.forEach(p => cur.set(nsku(p.sku), { sku: p.sku, name: p.name, price: p.base_price }));
+  else if (target === 'salon') db.all('SELECT sku,name,salon_price FROM items WHERE manufacturer_id=? AND salon_price>0', mfrId).forEach(p => cur.set(nsku(p.sku), { sku: p.sku, name: p.name, price: p.salon_price }));
   else if (target !== 'new') {
     db.all('SELECT p.sku,p.name,i.price FROM price_list_items i JOIN items p ON p.id=i.item_id WHERE i.list_id=?', Number(target)).forEach(r => cur.set(nsku(r.sku), r));
   }
@@ -54,7 +142,7 @@ function diffPrices(mfrId, target, rows, adjustPct) {
     if (!k || seen.has(k)) return;
     seen.add(k);
     const price = round2((num(r.price) || 0) * mult), old = cur.get(k);
-    const row = { sku: String(r.sku).trim(), name: r.name || '', unit: r.unit || '', upc: r.upc || '', msrp: num(r.msrp), min_qty: num(r.min_qty), price, old: old ? old.price : null, inCatalog: bySku.has(k) };
+    const row = { sku: String(r.sku).trim(), name: r.name || '', unit: r.unit || '', upc: r.upc || '', msrp: num(r.msrp), min_qty: num(r.min_qty), size: r.size || '', case_pack: num(r.case_pack), inner_pack: num(r.inner_pack), pallet_qty: num(r.pallet_qty), category: r.category || '', no_discount: r.no_discount ? 1 : 0, price, old: old ? old.price : null, inCatalog: bySku.has(k) };
     if (!old) out.added.push(row); else if (Math.abs(old.price - price) > 0.004) out.changed.push(row); else out.same.push(row);
   });
   Object.keys(out).forEach(k => out[k].reverse());
@@ -102,10 +190,10 @@ function matchLines(rawLines, customerId, hintMfrId) {
       const f = fuzzyItem(desc || sku, hintMfrId ? items.filter(i => i.manufacturer_id === hintMfrId) : items);
       if (f) { item = f; how = 'guess'; }
     }
-    const sys = item ? resolve(item) : null;
+    const q0 = num(l.qty) || 1, sys = item ? resolve(item, checkQty(item, q0).qty) : null;
     return {
       item_id: item ? item.id : null, manufacturer_id: item ? item.manufacturer_id : null, manufacturer: item ? item.mfr_name : hint,
-      sku: item ? item.sku : sku, name: item ? item.name : desc, written: desc, qty: num(l.qty) || 1,
+      sku: item ? item.sku : sku, name: item ? productLabel(item) : desc, written: desc, qty: num(l.qty) || 1,
       doc_price: num(l.price), doc_amount: num(l.amount), price: sys ? sys.price : (num(l.price) || 0), price_source: sys ? sys.source : 'Not in catalog',
       match: how, unclear: !!l.unclear,
     };
@@ -163,4 +251,4 @@ async function askClaude(kind, { text, mime, data_b64 }) {
   return extractJson((j.content || []).map(c => c.text || '').join(''));
 }
 
-module.exports = { round2, nsku, num, today, priceResolver, diffPrices, rateMap, rateFor, matchCustomer, matchManufacturer, matchLines, askClaude };
+module.exports = { round2, nsku, num, today, productLabel, applyDuePriceChanges, priceResolver, checkQty, quoteLines, logPrice, diffPrices, rateMap, rateFor, matchCustomer, matchManufacturer, matchLines, askClaude };

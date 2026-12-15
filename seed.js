@@ -23,9 +23,17 @@ db.tx(() => {
   for (const [sku, , p] of lines['Northline Candle Co.'].items) db.run('INSERT INTO price_list_items VALUES(?,?,?)', premier, iid[sku], Math.round(p * 90) / 100);
   const cust = (name, rep, zip) => Number(db.run('INSERT INTO customers(name,rep_id,zip,terms,contact) VALUES(?,?,?,?,?)', name, rep, zip, 'Net 30', 'Buyer').lastInsertRowid);
   const w = cust('Willow & Oak Gifts', dana, '97201'), mp = cust('Maple Street Mercantile', marcus, '55401'), cs = cust('The Corner Shelf', dana, '30301');
-  db.run('INSERT INTO customer_accounts VALUES(?,?,?,?,?,?)', w, nl, 'WO-4410', premier, 0, 'Net 30');
-  db.run('INSERT INTO customer_accounts VALUES(?,?,?,?,?,?)', w, mid['Fieldstone Ceramics'], 'WO-77', null, 5, 'Net 45');
+  db.run('INSERT INTO customer_accounts(customer_id,manufacturer_id,account_no,price_list_id,discount_pct,terms) VALUES(?,?,?,?,?,?)', w, nl, 'WO-4410', premier, 0, 'Net 30');
+  db.run('INSERT INTO customer_accounts(customer_id,manufacturer_id,account_no,price_list_id,discount_pct,terms) VALUES(?,?,?,?,?,?)', w, mid['Fieldstone Ceramics'], 'WO-77', null, 5, 'Net 45');
   db.run('INSERT INTO customer_prices VALUES(?,?,?)', w, iid['NC-1001'], 9.5);
+  // pricing-rule demos: Salon cost = 2x Distributor, volume tiers, order multiples, a Salon account, a redistributor, a deal
+  const fs = mid['Fieldstone Ceramics'], ht = mid['Hearth & Twine'];
+  db.run('UPDATE manufacturers SET salon_multiple=2, deal_cap_pct=55 WHERE id=?', fs);
+  db.run('INSERT INTO price_tiers VALUES(?,?,?)', iid['FC-200'], 24, 7.0); db.run('INSERT INTO price_tiers VALUES(?,?,?)', iid['FC-200'], 48, 6.5);
+  db.run('UPDATE items SET qty_multiple=6 WHERE id=?', iid['HT-300']); db.run('UPDATE items SET qty_multiple=12 WHERE id=?', iid['NC-1010']);
+  db.run('INSERT INTO customer_accounts(customer_id,manufacturer_id,account_no,price_level,terms) VALUES(?,?,?,?,?)', mp, fs, 'MS-12', 'Salon', 'Net 30');
+  db.run('INSERT INTO customer_accounts(customer_id,manufacturer_id,account_no,redistributor,terms,instructions) VALUES(?,?,?,?,?,?)', cs, fs, 'CS-5', 1, 'Net 30', 'Redistributor: excluded from volume discounts');
+  db.run('INSERT INTO deals(manufacturer_id,item_id,name,price,min_qty,note) VALUES(?,?,?,?,?,?)', fs, iid['FC-201'], 'Holiday mug deal', 7.0, 6, 'Beats Distributor cost only');
   let n = 0;
   const order = (cu, mf, rep, status, ds, items, extra = {}) => {
     const lns = items.map(([sku, q, p]) => [sku, q, p]); const sub = Math.round(lns.reduce((s, l) => s + l[1] * l[2], 0) * 100) / 100;
