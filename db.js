@@ -141,6 +141,8 @@ const MIGRATIONS = [
   `ALTER TABLE customers ADD COLUMN mt_id TEXT NOT NULL DEFAULT '';
    ALTER TABLE customers ADD COLUMN notes TEXT NOT NULL DEFAULT '';
    ALTER TABLE customers ADD COLUMN ship_tos TEXT NOT NULL DEFAULT '';`,
+  // a third price: Redistributor cost, used by accounts set to the Redistributor price level
+  `ALTER TABLE items ADD COLUMN redistributor_price REAL NOT NULL DEFAULT 0;`,
 ];
 let v = db.prepare('PRAGMA user_version').get().user_version;
 while (v < MIGRATIONS.length) { db.exec(MIGRATIONS[v]); v++; db.exec('PRAGMA user_version=' + v); }

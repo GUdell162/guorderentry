@@ -32,7 +32,7 @@ function applyDuePriceChanges() {
   const due = db.all('SELECT * FROM price_changes WHERE effective<=? ORDER BY effective,id', today());
   if (!due.length) return;
   db.tx(() => due.forEach(c => {
-    const col = c.kind === 'Salon cost' ? 'salon_price' : 'base_price', it = db.get(`SELECT ${col} p FROM items WHERE id=?`, c.item_id);
+    const col = c.kind === 'Salon cost' ? 'salon_price' : c.kind === 'Redistributor cost' ? 'redistributor_price' : 'base_price', it = db.get(`SELECT ${col} p FROM items WHERE id=?`, c.item_id);
     if (it) { db.run(`UPDATE items SET ${col}=? WHERE id=?`, c.new_price, c.item_id); logPrice(c.item_id, c.kind, it.p > 0 ? it.p : null, c.new_price, 'Scheduled change effective ' + c.effective + (c.source ? '. ' + c.source : '')); }
     db.run('DELETE FROM price_changes WHERE id=?', c.id);
   }));
@@ -56,7 +56,7 @@ function priceResolver(customerId) {
   }
   const $ = n => '$' + (Number(n) || 0).toFixed(2);
   const resolve = (item, qty = 1) => {
-    const m = mfrs.get(item.manufacturer_id) || {}, a = accts.get(item.manufacturer_id), level = a && a.price_level === 'Salon' ? 'Salon' : 'Distributor';
+    const m = mfrs.get(item.manufacturer_id) || {}, a = accts.get(item.manufacturer_id), level = a && (a.price_level === 'Salon' || a.price_level === 'Redistributor') ? a.price_level : 'Distributor';
     const salon = item.salon_price > 0 ? item.salon_price : (m.salon_multiple > 0 && item.base_price > 0 ? round2(item.base_price * m.salon_multiple) : 0);
     const dist = item.base_price > 0 ? item.base_price : (item.salon_price > 0 && m.salon_multiple > 0 ? round2(item.salon_price / m.salon_multiple) : 0);
     const exempt = !!item.no_discount, disc = exempt ? 0 : (a && a.discount_pct) || 0, mult = 1 - disc / 100, dtag = disc ? ` -${disc}%` : '', dwhy = disc ? ` less ${disc}% account discount` : (exempt && a && a.discount_pct ? ' (no line discount on this item)' : '');
@@ -66,10 +66,11 @@ function priceResolver(customerId) {
     else {
       const lp = a && a.price_list_id && lists.get(a.price_list_id);
       if (lp && lp.has(item.id)) { price = round2(lp.get(item.id) * mult); source = a.list_name + dtag; why.push(`Price list "${a.list_name}" ${$(lp.get(item.id))}${dwhy}`); short.push(`Price list ${a.list_name}${dtag}`); }
+      else if (level === 'Redistributor' && item.redistributor_price > 0) { price = round2(item.redistributor_price * mult); source = 'Redistributor cost' + dtag; why.push(`Redistributor account: Redistributor cost ${$(item.redistributor_price)}${dwhy}`); short.push('Redistributor price' + dtag); }
       else if (level === 'Salon' && salon > 0) { price = round2(salon * mult); source = 'Salon cost' + dtag; why.push(`Salon account: Salon cost ${$(salon)}${dwhy}`); short.push('Salon price' + dtag); }
-      else { price = round2(dist * mult); source = 'Distributor cost' + dtag; why.push((level === 'Salon' ? 'Salon account but no Salon cost is set, so Distributor cost ' : 'Distributor cost ') + $(dist) + dwhy); short.push(level === 'Salon' ? 'Standard price' + dtag : 'Distributor price' + dtag); }
+      else { price = round2(dist * mult); source = 'Distributor cost' + dtag; why.push((level === 'Salon' ? 'Salon account but no Salon cost is set, so Distributor cost ' : level === 'Redistributor' ? 'Redistributor account but no Redistributor cost is set for this item, so Distributor cost ' : 'Distributor cost ') + $(dist) + dwhy); short.push(level === 'Salon' || level === 'Redistributor' ? 'Standard price' + dtag : 'Distributor price' + dtag); }
       if (tl.length) {
-        if (level === 'Salon') { why.push('Volume tiers apply to Distributor accounts only'); }
+        if (level === 'Salon' || level === 'Redistributor') { why.push('Volume tiers apply to Distributor accounts only'); }
         else if (a && a.redistributor) { why.push('Redistributor account: volume pricing does not apply'); short.push('Redistributor: no volume pricing'); }
         else {
           const best = a && a.volume_floor ? tl.reduce((x, y) => (y.price < x.price ? y : x)) : [...tl].reverse().find(t => qty >= t.min_qty);
@@ -91,7 +92,7 @@ function priceResolver(customerId) {
     }
     if (bestDeal) { why.push(`Deal "${bestDeal.name}" ${$(bestDeal.price)} beats ${source} ${$(price)}. Deals do not stack with other discounts`); short.push(`Deal: ${bestDeal.name}`); price = bestDeal.price; source = 'Deal: ' + bestDeal.name; }
     else if (skipped.length) why.push('Deal not used: ' + skipped.join('; '));
-    return { price: round2(price), source, why: why.join('. '), why_short: short.join('. '), tiers: tl, tiers_apply: level !== 'Salon' && !(a && a.redistributor), level };
+    return { price: round2(price), source, why: why.join('. '), why_short: short.join('. '), tiers: tl, tiers_apply: level === 'Distributor' && !(a && a.redistributor), level };
   };
   return resolve;
 }
