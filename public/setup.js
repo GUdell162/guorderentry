@@ -12,7 +12,9 @@ OD.customerDialog = async (id, done) => {
   const [mfrs, users, items, c, lists] = await Promise.all([GET('/api/manufacturers'), isAdmin() ? GET('/api/users') : [], isAdmin() ? GET('/api/items') : [], id ? GET('/api/customers/' + id) : { accounts: [], prices: [] }, isAdmin() ? GET('/api/pricelists') : []]);
   const accts = (c.accounts || []).map(a => ({ ...a })), prices = (c.prices || []).map(p => ({ ...p }));
   modal(`<div class="between"><h2>${id ? 'Edit customer' : 'New customer'}</h2>${closeBtn}</div>
-  <div class="grid"><label>Store name *<input data-k="name" value="${esc(c.name)}" autofocus></label><label>Buyer / contact<input data-k="contact" value="${esc(c.contact)}"></label><label>Email<input data-k="email" value="${esc(c.email)}"></label><label>Phone<input data-k="phone" value="${esc(c.phone)}"></label><label>Address<input data-k="address" value="${esc(c.address)}"></label><label>Zip<input data-k="zip" value="${esc(c.zip)}"></label><label>Default terms<input data-k="terms" value="${esc(c.terms || 'Net 30')}"></label>${isAdmin() ? `<label>Salesperson<select data-k="rep_id"><option value="">Unassigned</option>${opts(users.filter(u => u.role === 'rep'), c.rep_id, u => u.name)}</select></label>` : ''}</div>
+  <div class="grid"><label>Store name *<input data-k="name" value="${esc(c.name)}" autofocus></label><label>Buyer / contact<input data-k="contact" value="${esc(c.contact)}"></label><label>Email<input data-k="email" value="${esc(c.email)}"></label><label>Phone<input data-k="phone" value="${esc(c.phone)}"></label><label>Address<input data-k="address" value="${esc(c.address)}"></label><label>Zip<input data-k="zip" value="${esc(c.zip)}"></label><label>Default terms<input data-k="terms" value="${esc(c.terms || 'Net 30')}"></label>${isAdmin() ? `<label>Salesperson<select data-k="rep_id"><option value="">Unassigned</option>${opts(users.filter(u => u.role === 'rep' || u.id === c.rep_id), c.rep_id, u => u.name)}</select></label>` : ''}${c.mt_id ? `<label>MarketTime ID<input value="${esc(c.mt_id)}" readonly></label>` : ''}</div>
+  <label style="display:block;margin-top:10px">Other ship-to locations<textarea data-k="ship_tos" rows="3" placeholder="One location per line">${esc(c.ship_tos)}</textarea></label>
+  ${isAdmin() ? `<label style="display:block;margin-top:10px">Office notes (salespeople never see these)<textarea data-k="notes" rows="3" placeholder="Pricing and discount notes">${esc(c.notes)}</textarea></label>` : ''}
   ${isAdmin() ? `<h3 style="margin:16px 0 6px">Manufacturer accounts</h3><p class="hint">How this store is priced with each manufacturer: price level (Distributor or Salon), price list, % discount, and whether it is a redistributor.</p><div id="accts"></div><button class="btn sm" id="aa">Add manufacturer</button>
   <h3 style="margin:16px 0 6px">Special prices for this store</h3><p class="hint">These beat the price list and discount. Add only the items this store gets a different price on.</p><div id="pr"></div><div class="sg" style="max-width:360px"><input id="pa" placeholder="Add an item: number or description" autocomplete="off" style="width:100%"></div>` : ''}
   <div class="foot">${id && isAdmin() ? '<button class="btn danger" id="del" style="margin-right:auto">Delete</button>' : ''}<button class="btn" id="cn">Cancel</button><button class="btn pri" id="sv">Save</button></div>`, true);
@@ -33,7 +35,7 @@ OD.customerDialog = async (id, done) => {
     const d = $('#del'); if (d) OD.confirmClick(d, 'Click again to delete', async () => { try { await DEL('/api/customers/' + id); closeModal(); toast('Customer deleted'); done && done(null); } catch (e) { fail(e); } });
   }
   $('#sv').onclick = async () => {
-    const b = fields($('.dlg'), ['name', 'contact', 'email', 'phone', 'address', 'zip', 'terms']); if (!b.name.trim()) return toast('Store name is required');
+    const b = fields($('.dlg'), ['name', 'contact', 'email', 'phone', 'address', 'zip', 'terms', 'ship_tos'].concat(isAdmin() ? ['notes'] : [])); if (!b.name.trim()) return toast('Store name is required');
     if (id) b.id = id;
     if (isAdmin()) { b.rep_id = +val($('.dlg'), 'rep_id') || null; b.accounts = accts.filter(a => a.manufacturer_id); b.prices = prices; }
     try { const r = await POST('/api/customers', b); closeModal(); toast('Customer saved'); done && done(r.id); } catch (e) { fail(e); }
@@ -75,7 +77,7 @@ function mfrView(m, groups) { // read-only profile, for salespeople and for a qu
 }
 PAGES.manufacturers = async el => {
   const [rows, groups] = await Promise.all([GET('/api/manufacturers'), GET('/api/vendor-groups')]); let q = '';
-  el.innerHTML = `<div class="head"><div><h1>Manufacturers</h1><p>The lines the agency represents: ordering rules, freight, pricing structure and who to send orders to.</p></div><div class="acts">${isAdmin() ? '<button class="btn" id="im">Import list</button><button class="btn pri" id="nw">Add manufacturer</button>' : ''}</div></div>
+  el.innerHTML = `<div class="head"><div><h1>Manufacturers</h1><p>The lines the agency represents: ordering rules, freight, pricing structure and who to send orders to.</p></div><div class="acts">${isAdmin() ? '<button class="btn" id="ld">Load data file</button><button class="btn" id="im">Import list</button><button class="btn pri" id="nw">Add manufacturer</button>' : ''}</div></div>
   <div class="bar"><input id="q" type="search" placeholder="Search manufacturers, parent vendor, contacts"></div><div id="l"></div>`;
   const draw = () => { const t = q.toLowerCase(), r = rows.filter(m => !t || [m.name, m.parent_vendor, m.pricing_structure, ...(m.contacts || []).map(c => c.name + ' ' + c.email)].join(' ').toLowerCase().includes(t));
     $('#l').innerHTML = r.length ? `<div class="tw"><table><thead><tr><th>Manufacturer</th><th>UOM</th><th>Pricing structure</th><th class="n">Order min</th><th class="n">Freight min</th><th>Submit orders to</th>${isAdmin() ? '<th class="n">Comm.</th>' : ''}<th class="n">Items</th></tr></thead><tbody>${r.map(m => `<tr class="click" data-id="${m.id}"><td><b>${esc(m.name)}</b>${m.parent_vendor ? `<div class="hint">${esc(m.parent_vendor)}</div>` : ''}</td><td>${esc(m.uom)}</td><td style="max-width:240px">${esc(m.pricing_structure)}</td><td class="n">${m.min_order ? money(m.min_order) : '—'}</td><td class="n">${esc(fmtFreight(m)) || '—'}</td><td>${orderContacts(m).map(c => `${esc(c.name || c.email)}${c.title ? ` <span class="hint">${esc(c.title)}</span>` : ''}`).join('<br>') || esc(m.email)}</td>${isAdmin() ? `<td class="n">${m.commission_rate}%</td>` : ''}<td class="n">${m.item_count}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty"><h2>No manufacturers</h2></div>';
@@ -99,7 +101,7 @@ PAGES.manufacturers = async el => {
     $('#sv').onclick = async () => { const b = fields($('.dlg'), ['name', 'parent_vendor', 'code', 'commission_rate', 'min_order', 'freight_min', 'salon_multiple', 'deal_cap_pct', 'freight_note', 'uom', 'pricing_structure', 'rules', 'address', 'city', 'state', 'zip', 'phone', 'email', 'website', 'notes']); if (!b.name.trim()) return toast('Name is required'); if (m.id) b.id = m.id; b.contacts = cs; try { await POST('/api/manufacturers', b); closeModal(); PAGES.manufacturers(el); } catch (e) { fail(e); } };
   };
   $('#q').oninput = e => { q = e.target.value; draw(); };
-  if (isAdmin()) { $('#nw').onclick = () => edit(); $('#im').onclick = () => importMfrs(rows, () => PAGES.manufacturers(el)); }
+  if (isAdmin()) { $('#nw').onclick = () => edit(); $('#im').onclick = () => importMfrs(rows, () => PAGES.manufacturers(el)); $('#ld').onclick = () => loadDataFile(() => PAGES.manufacturers(el)); }
   draw();
 };
 
@@ -156,6 +158,27 @@ function parseMfrSheets(sheets) { // sheets: [{name, rows}] -> {rows, groups, wa
   if (!map.some(d => d && d.f === 'address')) out.warnings.push('No address columns were found.');
   return out;
 }
+/* One-time load of a prepared data file (.json): salespeople, manufacturers, items with costs, customers. Safe to run twice. */
+function loadDataFile(done) {
+  let data = null;
+  modal(`<div class="between"><h2>Load data file</h2>${closeBtn}</div><p class="hint">Choose the prepared Orderdesk data file (.json). It adds salespeople, manufacturers, items with their costs, and customers. Anything already in the system is kept as it is, so loading the same file twice is safe.</p>
+  <div class="drop" id="dz" tabindex="0" role="button"><b>Drop the file here, or click to choose</b>.json<input type="file" id="f" hidden accept=".json,application/json"></div><div id="pv"></div>`, true);
+  $('#mc').onclick = closeModal;
+  OD.dropzone($('#dz'), $('#f'), async fs => { const f = fs[0]; if (!f) return; $('#pv').innerHTML = '<div class="empty"><span class="spin"></span>Reading…</div>';
+    try { data = JSON.parse(await f.text()); } catch (e) { $('#pv').innerHTML = ''; return fail(new Error('That file is not a valid data file')); }
+    const n = k => (Array.isArray(data[k]) ? data[k].length : 0);
+    if (!n('manufacturers') && !n('items') && !n('customers')) { $('#pv').innerHTML = '<div class="note" style="margin-top:12px">This file has nothing to load.</div>'; return; }
+    $('#pv').innerHTML = `<div class="kpis" style="margin-top:12px"><div class="kpi"><small>Salespeople</small><b>${n('users')}</b></div><div class="kpi"><small>Manufacturers</small><b>${n('manufacturers')}</b></div><div class="kpi"><small>Items</small><b>${n('items').toLocaleString()}</b></div><div class="kpi"><small>Customers</small><b>${n('customers')}</b></div></div>
+    ${(data.notes || []).map(w => `<div class="note">${esc(w)}</div>`).join('')}<div class="foot"><button class="btn" id="cn">Cancel</button><button class="btn pri" id="go">Load everything</button></div>`;
+    $('#cn').onclick = closeModal;
+    $('#go').onclick = async () => { const b = $('#go'); b.disabled = true; b.textContent = 'Loading…';
+      try { const r = await POST('/api/load', data);
+        $('#pv').innerHTML = `<div class="kpis" style="margin-top:12px"><div class="kpi"><small>Salespeople added</small><b>${r.users.added}</b></div><div class="kpi"><small>Manufacturers added</small><b>${r.manufacturers.added}</b></div><div class="kpi"><small>Items added</small><b>${r.items.added.toLocaleString()}</b></div><div class="kpi"><small>Customers added</small><b>${r.customers.added}</b></div></div>
+        <p class="hint">Already in the system and left alone: ${r.users.existing} salespeople, ${r.manufacturers.existing} manufacturers, ${r.items.existing} items, ${r.customers.existing} customers. ${r.items.filled ? r.items.filled + ' items had an empty price filled in. ' : ''}${r.items.skipped ? r.items.skipped + ' items were skipped.' : ''}</p>${(r.problems || []).map(w => `<div class="note">${esc(w)}</div>`).join('')}<div class="foot"><button class="btn pri" id="ok">Done</button></div>`;
+        $('#ok').onclick = () => { closeModal(); done(); }; }
+      catch (e) { b.disabled = false; b.textContent = 'Load everything'; fail(e); } }; });
+}
+
 function importMfrs(existing, done) {
   let parsed = null;
   modal(`<div class="between"><h2>Import manufacturers</h2>${closeBtn}</div><p class="hint">Choose an Excel or CSV file with one manufacturer per row. Columns are matched by their heading: Manufacturer, Parent Vendor, Order Minimum, Freight Minimum, Order UOM, Pricing Structure, Special Rules / Notes, Address, City, State, Zip, Phone, Website, and contacts (Order Contact Name / Title / Email / Phone, Contact 2 Name…). A second sheet named “Contacts” with one contact per row also works.</p>

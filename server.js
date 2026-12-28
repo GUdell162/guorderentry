@@ -183,10 +183,11 @@ route('DELETE', '/api/deals/:id', ({ user, params }) => { needAdmin(user); db.ru
 /* ----- customers (retailers) ----- */
 route('GET', '/api/customers', ({ user }) => isAdmin(user)
   ? db.all('SELECT c.*,u.name rep_name,(SELECT COUNT(*) FROM customer_prices WHERE customer_id=c.id) own_prices,(SELECT COUNT(*) FROM customer_accounts WHERE customer_id=c.id) accounts FROM customers c LEFT JOIN users u ON u.id=c.rep_id WHERE c.active=1 ORDER BY c.name')
-  : db.all('SELECT c.*,u.name rep_name FROM customers c LEFT JOIN users u ON u.id=c.rep_id WHERE c.active=1 AND c.rep_id=? ORDER BY c.name', user.id));
+  : db.all('SELECT c.*,u.name rep_name FROM customers c LEFT JOIN users u ON u.id=c.rep_id WHERE c.active=1 AND c.rep_id=? ORDER BY c.name', user.id).map(c => { delete c.notes; return c; }));  // office notes can mention discounts: salespeople never see them
 route('GET', '/api/customers/:id', ({ user, params }) => {
   const c = db.get('SELECT * FROM customers WHERE id=? AND active=1', params.id);
   if (!c || !canSeeCustomer(user, c)) throw notFound();
+  if (!isAdmin(user)) delete c.notes;
   c.accounts = db.all('SELECT a.*,m.name manufacturer_name FROM customer_accounts a JOIN manufacturers m ON m.id=a.manufacturer_id WHERE a.customer_id=? ORDER BY m.name', c.id);
   if (!isAdmin(user)) c.accounts.forEach(a => { delete a.price_list_id; delete a.discount_pct; delete a.redistributor; delete a.volume_floor; });
   if (isAdmin(user)) c.prices = db.all('SELECT cp.item_id,p.sku,p.name,p.base_price,cp.price,m.name manufacturer_name FROM customer_prices cp JOIN items p ON p.id=cp.item_id JOIN manufacturers m ON m.id=p.manufacturer_id WHERE cp.customer_id=? ORDER BY m.name,p.sku', c.id);
@@ -204,6 +205,8 @@ route('POST', '/api/customers', ({ user, body }) => {
     } else id = Number(db.run('INSERT INTO customers(name,contact,email,phone,address,zip,terms,rep_id) VALUES(?,?,?,?,?,?,?,?)', ...f, isAdmin(user) ? (body.rep_id || null) : user.id).lastInsertRowid);
     if (isAdmin(user)) {
       db.run('UPDATE customers SET rep_id=? WHERE id=?', body.rep_id || null, id);
+      if (body.notes !== undefined) db.run('UPDATE customers SET notes=? WHERE id=?', str(body.notes), id);
+      if (body.ship_tos !== undefined) db.run('UPDATE customers SET ship_tos=? WHERE id=?', str(body.ship_tos), id);
       if (Array.isArray(body.accounts)) {
         db.run('DELETE FROM customer_accounts WHERE customer_id=?', id);
         body.accounts.forEach(a => { if (a.manufacturer_id) db.run('INSERT OR REPLACE INTO customer_accounts(customer_id,manufacturer_id,account_no,price_list_id,discount_pct,terms,price_level,redistributor,volume_floor,instructions) VALUES(?,?,?,?,?,?,?,?,?,?)', id, a.manufacturer_id, str(a.account_no), a.price_list_id || null, L.num(a.discount_pct) || 0, str(a.terms), a.price_level === 'Salon' ? 'Salon' : 'Distributor', a.redistributor ? 1 : 0, a.volume_floor ? 1 : 0, str(a.instructions)); });
@@ -226,6 +229,55 @@ route('POST', '/api/customers/import', ({ user, body }) => {
     db.run('INSERT INTO customers(name,contact,email,phone,address,zip,terms,rep_id) VALUES(?,?,?,?,?,?,?,?)', name, str(r.contact), str(r.email), str(r.phone), str(r.address), str(r.zip), str(r.terms, 'Net 30'), rep ? rep.id : null); added++;
   }));
   return { added, skipped };
+});
+/* One-time data load from a prepared file: salespeople, manufacturers, items with their costs, and customers.
+   Safe to run twice: it never overwrites a price, a manufacturer detail or a customer that is already in the system.
+   New salespeople are created switched off with an unusable password, so the office turns each one on (and sets a password) in Team. */
+route('POST', '/api/load', ({ user, body }) => {
+  needAdmin(user);
+  const out = { users: { added: 0, existing: 0 }, manufacturers: { added: 0, existing: 0 }, items: { added: 0, existing: 0, filled: 0, skipped: 0 }, customers: { added: 0, existing: 0 }, problems: [] };
+  const arr = k => Array.isArray(body[k]) ? body[k] : [];
+  db.tx(() => {
+    for (const u of arr('users')) {
+      const email = str(u.email).toLowerCase(); if (!str(u.name) || !email) continue;
+      if (db.get('SELECT 1 x FROM users WHERE email=?', email)) { out.users.existing++; continue; }
+      db.run('INSERT INTO users(name,email,pass,role,active) VALUES(?,?,?,?,0)', str(u.name), email, hash(crypto.randomBytes(18).toString('hex')), u.role === 'admin' ? 'admin' : 'rep'); out.users.added++;
+    }
+    const mfrId = new Map(db.all('SELECT id,name FROM manufacturers').map(m => [m.name.toLowerCase(), m.id]));
+    for (const r of arr('manufacturers')) {
+      const key = str(r.name).toLowerCase(); if (!key) continue;
+      const exId = mfrId.get(key);
+      if (exId) { // keep whatever is already filled in; only blank fields take the file's value
+        const ex = db.get('SELECT * FROM manufacturers WHERE id=?', exId), m = { ...r, id: exId };
+        [...MFR_NUM, ...MFR_TEXT].forEach(k => { if (ex[k] != null && ex[k] !== '' && ex[k] !== 0) m[k] = ex[k]; });
+        saveMfr(m, null); out.manufacturers.existing++;
+      } else { mfrId.set(key, saveMfr(r, r.contacts)); out.manufacturers.added++; }
+    }
+    const have = new Map(db.all('SELECT id,manufacturer_id,sku FROM items').map(i => [i.manufacturer_id + '|' + i.sku, i.id]));  // exact item number: look-alike numbers can be different products
+    for (const r of arr('items')) {
+      const mid = mfrId.get(str(r.manufacturer).toLowerCase()), sku = str(r.sku);
+      if (!mid || !sku) { out.items.skipped++; if (out.problems.length < 20) out.problems.push('Item skipped (unknown manufacturer or no item number): ' + str(r.manufacturer) + ' / ' + sku); continue; }
+      const base = L.num(r.base_price) || 0, salon = L.num(r.salon_price) || 0, src = str(r.source, 'Initial data load'), k = mid + '|' + sku;
+      let id = have.get(k);
+      if (!id) {
+        id = Number(db.run('INSERT INTO items(manufacturer_id,sku,name,upc,category,unit,size,case_pack,min_qty,qty_multiple,msrp,base_price,salon_price) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', mid, sku, str(r.name, sku), str(r.upc), str(r.category), str(r.unit), str(r.size), Math.max(1, parseInt(r.case_pack) || 1), Math.max(0, L.num(r.min_qty) || 1), Math.max(1, L.num(r.qty_multiple) || 1), L.num(r.msrp) || 0, base, salon).lastInsertRowid);
+        have.set(k, id); out.items.added++;
+        if (base) L.logPrice(id, 'Distributor cost', null, base, src); if (salon) L.logPrice(id, 'Salon cost', null, salon, src);
+      } else { // already there: fill in only a price that is still empty
+        const ex = db.get('SELECT base_price,salon_price FROM items WHERE id=?', id); let filled = false;
+        if (base && !(ex.base_price > 0)) { db.run('UPDATE items SET base_price=? WHERE id=?', base, id); L.logPrice(id, 'Distributor cost', null, base, src); filled = true; }
+        if (salon && !(ex.salon_price > 0)) { db.run('UPDATE items SET salon_price=? WHERE id=?', salon, id); L.logPrice(id, 'Salon cost', null, salon, src); filled = true; }
+        if (filled) out.items.filled++; else out.items.existing++;
+      }
+    }
+    const repId = new Map(db.all('SELECT id,email FROM users').map(u => [u.email.toLowerCase(), u.id]));
+    for (const c of arr('customers')) {
+      const name = str(c.name), mt = str(c.mt_id), zip = str(c.zip); if (!name) continue;
+      if ((mt && db.get('SELECT 1 x FROM customers WHERE mt_id=?', mt)) || (!mt && db.get("SELECT 1 x FROM customers WHERE lower(name)=lower(?) AND zip=? AND active=1", name, zip))) { out.customers.existing++; continue; }
+      db.run('INSERT INTO customers(name,contact,email,phone,address,zip,terms,rep_id,mt_id,notes,ship_tos) VALUES(?,?,?,?,?,?,?,?,?,?,?)', name, str(c.contact), str(c.email), str(c.phone), str(c.address), zip, str(c.terms, 'Net 30'), repId.get(str(c.rep_email).toLowerCase()) || null, mt, str(c.notes), str(c.ship_tos)); out.customers.added++;
+    }
+  });
+  return out;
 });
 route('DELETE', '/api/customers/:id', ({ user, params }) => { needAdmin(user); db.run('UPDATE customers SET active=0 WHERE id=?', params.id); return { ok: true }; });
 

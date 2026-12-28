@@ -137,6 +137,10 @@ const MIGRATIONS = [
    ALTER TABLE items ADD COLUMN pallet_qty REAL NOT NULL DEFAULT 0;
    ALTER TABLE items ADD COLUMN no_discount INTEGER NOT NULL DEFAULT 0;
    CREATE TABLE price_changes(id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE, kind TEXT NOT NULL, new_price REAL NOT NULL, effective TEXT NOT NULL, source TEXT NOT NULL DEFAULT '');`,
+  // customers: the MarketTime customer ID (to match commission files later), office-only notes, and extra ship-to locations
+  `ALTER TABLE customers ADD COLUMN mt_id TEXT NOT NULL DEFAULT '';
+   ALTER TABLE customers ADD COLUMN notes TEXT NOT NULL DEFAULT '';
+   ALTER TABLE customers ADD COLUMN ship_tos TEXT NOT NULL DEFAULT '';`,
 ];
 let v = db.prepare('PRAGMA user_version').get().user_version;
 while (v < MIGRATIONS.length) { db.exec(MIGRATIONS[v]); v++; db.exec('PRAGMA user_version=' + v); }
