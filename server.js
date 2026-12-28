@@ -260,6 +260,12 @@ route('POST', '/api/load', ({ user, body }) => {
         saveMfr(m, null); out.manufacturers.existing++;
       } else { mfrId.set(key, saveMfr(r, r.contacts)); out.manufacturers.added++; }
     }
+    out.price_codes = { added: 0, existing: 0 };
+    for (const r of arr('price_codes')) {
+      const mid = mfrId.get(str(r.manufacturer).toLowerCase()), nm = str(r.name); if (!mid || !nm) continue;
+      if (db.get('SELECT 1 x FROM price_lists WHERE manufacturer_id=? AND lower(name)=lower(?)', mid, nm)) { out.price_codes.existing++; continue; }
+      db.run('INSERT INTO price_lists(manufacturer_id,name,effective,note,discount_pct,discount2_pct,base_list) VALUES(?,?,?,?,?,?,?)', mid, nm, L.today(), str(r.note), pct100(r.discount_pct), pct100(r.discount2_pct), baseList(r.base_list)); out.price_codes.added++;
+    }
     const have = new Map(db.all('SELECT id,manufacturer_id,sku FROM items').map(i => [i.manufacturer_id + '|' + i.sku, i.id]));  // exact item number: look-alike numbers can be different products
     for (const r of arr('items')) {
       const mid = mfrId.get(str(r.manufacturer).toLowerCase()), sku = str(r.sku);
@@ -294,6 +300,7 @@ route('DELETE', '/api/customers/:id', ({ user, params }) => { needAdmin(user);
   return { ok: true }; });
 
 /* ----- price lists (one manufacturer's named price set, a "price code") ----- */
+const pct100 = v => Math.min(100, Math.max(0, L.num(v) || 0)), baseList = v => ['Distributor', 'Redistributor', 'OTC', 'Wholesale'].includes(v) ? v : '';
 route('GET', '/api/pricelists', ({ user }) => { needAdmin(user); return db.all('SELECT l.*,m.name manufacturer_name,(SELECT COUNT(*) FROM price_list_items WHERE list_id=l.id) items,(SELECT COUNT(*) FROM customer_accounts WHERE price_list_id=l.id) stores FROM price_lists l JOIN manufacturers m ON m.id=l.manufacturer_id ORDER BY m.name,l.name'); });
 route('GET', '/api/pricelists/:id', ({ user, params }) => {
   needAdmin(user);
@@ -304,11 +311,11 @@ route('GET', '/api/pricelists/:id', ({ user, params }) => {
 route('POST', '/api/pricelists', ({ user, body }) => {
   needAdmin(user);
   if (!str(body.name)) throw bad('Name the price list');
-  if (body.id) { db.run('UPDATE price_lists SET name=?,effective=?,note=?,discount_pct=? WHERE id=?', str(body.name), str(body.effective), str(body.note), Math.min(100, Math.max(0, L.num(body.discount_pct) || 0)), body.id); return { id: body.id }; }
+  if (body.id) { db.run('UPDATE price_lists SET name=?,effective=?,note=?,discount_pct=?,discount2_pct=?,base_list=? WHERE id=?', str(body.name), str(body.effective), str(body.note), pct100(body.discount_pct), pct100(body.discount2_pct), baseList(body.base_list), body.id); return { id: body.id }; }
   let mfr = body.manufacturer_id;
   if (body.copy_from) { const src = db.get('SELECT manufacturer_id FROM price_lists WHERE id=?', body.copy_from); if (src) mfr = src.manufacturer_id; }
   if (!db.get('SELECT 1 x FROM manufacturers WHERE id=?', mfr)) throw bad('Choose a manufacturer');
-  const id = Number(db.run('INSERT INTO price_lists(manufacturer_id,name,effective,note,discount_pct) VALUES(?,?,?,?,?)', mfr, str(body.name), str(body.effective, L.today()), str(body.note), Math.min(100, Math.max(0, L.num(body.discount_pct) || 0))).lastInsertRowid);
+  const id = Number(db.run('INSERT INTO price_lists(manufacturer_id,name,effective,note,discount_pct,discount2_pct,base_list) VALUES(?,?,?,?,?,?,?)', mfr, str(body.name), str(body.effective, L.today()), str(body.note), pct100(body.discount_pct), pct100(body.discount2_pct), baseList(body.base_list)).lastInsertRowid);
   if (body.copy_from) db.run('INSERT INTO price_list_items SELECT ?,item_id,ROUND(price*?,2) FROM price_list_items WHERE list_id=?', id, 1 + (Number(body.copy_pct) || 0) / 100, body.copy_from);
   return { id };
 });

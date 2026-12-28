@@ -148,6 +148,9 @@ const MIGRATIONS = [
    UPDATE customer_accounts SET price_level='Wholesale' WHERE price_level='Salon';`,
   // a price code can carry a % discount that every store on it gets automatically
   `ALTER TABLE price_lists ADD COLUMN discount_pct REAL NOT NULL DEFAULT 0;`,
+  // a price code can take a second % off the already-discounted price (45% then 20%), and can fix the price list it discounts
+  `ALTER TABLE price_lists ADD COLUMN discount2_pct REAL NOT NULL DEFAULT 0;
+   ALTER TABLE price_lists ADD COLUMN base_list TEXT NOT NULL DEFAULT '';`,
 ];
 let v = db.prepare('PRAGMA user_version').get().user_version;
 while (v < MIGRATIONS.length) { db.exec(MIGRATIONS[v]); v++; db.exec('PRAGMA user_version=' + v); }
