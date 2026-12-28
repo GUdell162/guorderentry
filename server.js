@@ -29,7 +29,7 @@ function sessionUser(req) {
 if (!db.get("SELECT 1 x FROM users WHERE role='admin'")) {
   const email = process.env.ADMIN_EMAIL || 'admin@example.com', pw = process.env.ADMIN_PASSWORD || 'changeme';
   db.run('INSERT INTO users(name,email,pass,role) VALUES(?,?,?,?)', 'Agency Admin', email, hash(pw), 'admin');
-  console.log(`First run: created admin ${email} / ${pw}. Change the password after logging in.`);
+  console.log(`First run: created admin ${email}. The password is the ADMIN_PASSWORD setting (${process.env.ADMIN_PASSWORD ? 'set in the environment' : 'default: changeme'}). Change it after logging in.`);
 }
 if (process.env.SEED_DEMO === '1') require('./seed'); // loads demo data when the catalog is empty (handy on Render's free plan)
 
