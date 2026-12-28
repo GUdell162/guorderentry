@@ -59,7 +59,7 @@ function priceResolver(customerId) {
     const m = mfrs.get(item.manufacturer_id) || {}, a = accts.get(item.manufacturer_id), level = a && (a.price_level === 'Salon' || a.price_level === 'Redistributor') ? a.price_level : 'Distributor';
     const salon = item.salon_price > 0 ? item.salon_price : (m.salon_multiple > 0 && item.base_price > 0 ? round2(item.base_price * m.salon_multiple) : 0);
     const dist = item.base_price > 0 ? item.base_price : (item.salon_price > 0 && m.salon_multiple > 0 ? round2(item.salon_price / m.salon_multiple) : 0);
-    const exempt = !!item.no_discount, disc = exempt ? 0 : (a && a.discount_pct) || 0, mult = 1 - disc / 100, dtag = disc ? ` -${disc}%` : '', dwhy = disc ? ` less ${disc}% account discount` : (exempt && a && a.discount_pct ? ' (no line discount on this item)' : '');
+    const exempt = !!item.no_discount, disc = exempt ? 0 : (a && a.discount_pct) || 0, mult = 1 - disc / 100, dtag = '', dwhy = '';  // the account % is applied to the price but not spelled out in the price explanation
     const tl = (tiers.get(item.id) || []).map(t => ({ min_qty: t.min_qty, price: t.price }));
     const why = [], short = []; let price, source;
     if (own.has(item.id)) { price = own.get(item.id); source = 'Contract price'; why.push(`Contract price ${$(price)} set for this store`); short.push('Contract price'); }
