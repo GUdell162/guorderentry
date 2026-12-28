@@ -1,32 +1,30 @@
-# Render Blueprint. In Render: New > Blueprint > pick your GitHub repo.
+# Render Blueprint for the paid Orderdesk service (real-data testing).
 #
-# While you are still building: this runs on the FREE plan with demo data that reloads on every start.
-# Free instances have no persistent disk, so anything typed in is lost on each deploy or restart. That is fine for testing.
-#
-# When you are ready for real data: change `plan: free` to `plan: starter`, then uncomment the `disk:` block and
-# the DB_FILE line (and remove SEED_DEMO). Orders, prices and users then survive deploys.
+# Paid Starter instance with a persistent disk, so orders, prices, customers and users survive every deploy and restart.
+# No demo data is loaded. Deploys happen only when someone starts one (autoDeployTrigger is off), never on a commit.
+# The first sign-in is ADMIN_EMAIL with the password Render generated: open the service in the Render dashboard,
+# go to Environment, and reveal ADMIN_PASSWORD. Change it in the app after signing in.
 services:
   - type: web
     name: orderdesk
     runtime: node
-    plan: free
+    plan: starter
+    region: virginia
+    autoDeployTrigger: "off"
     buildCommand: "echo no build step"
     startCommand: node server.js
     healthCheckPath: /
     envVars:
       - key: NODE_VERSION
         value: 22
-      - key: SEED_DEMO
-        value: "1"
+      - key: DB_FILE
+        value: /var/data/orderdesk.db
       - key: ADMIN_EMAIL
-        value: admin@example.com
+        value: admin@gerryudell.com
       - key: ADMIN_PASSWORD
-        sync: false            # Render asks you for this when you create the service
-      - key: ANTHROPIC_API_KEY
-        sync: false            # needed only for reading photos/PDFs/emails; get one at console.anthropic.com
-      # - key: DB_FILE
-      #   value: /var/data/orderdesk.db
-    # disk:
-    #   name: orderdesk-data
-    #   mountPath: /var/data
-    #   sizeGB: 1
+        generateValue: true
+      # To turn on reading of photos, PDFs and emails, add ANTHROPIC_API_KEY in the Render dashboard (Environment).
+    disk:
+      name: orderdesk-data
+      mountPath: /var/data
+      sizeGB: 1
