@@ -304,11 +304,11 @@ route('GET', '/api/pricelists/:id', ({ user, params }) => {
 route('POST', '/api/pricelists', ({ user, body }) => {
   needAdmin(user);
   if (!str(body.name)) throw bad('Name the price list');
-  if (body.id) { db.run('UPDATE price_lists SET name=?,effective=?,note=? WHERE id=?', str(body.name), str(body.effective), str(body.note), body.id); return { id: body.id }; }
+  if (body.id) { db.run('UPDATE price_lists SET name=?,effective=?,note=?,discount_pct=? WHERE id=?', str(body.name), str(body.effective), str(body.note), Math.min(100, Math.max(0, L.num(body.discount_pct) || 0)), body.id); return { id: body.id }; }
   let mfr = body.manufacturer_id;
   if (body.copy_from) { const src = db.get('SELECT manufacturer_id FROM price_lists WHERE id=?', body.copy_from); if (src) mfr = src.manufacturer_id; }
   if (!db.get('SELECT 1 x FROM manufacturers WHERE id=?', mfr)) throw bad('Choose a manufacturer');
-  const id = Number(db.run('INSERT INTO price_lists(manufacturer_id,name,effective,note) VALUES(?,?,?,?)', mfr, str(body.name), str(body.effective, L.today()), str(body.note)).lastInsertRowid);
+  const id = Number(db.run('INSERT INTO price_lists(manufacturer_id,name,effective,note,discount_pct) VALUES(?,?,?,?,?)', mfr, str(body.name), str(body.effective, L.today()), str(body.note), Math.min(100, Math.max(0, L.num(body.discount_pct) || 0))).lastInsertRowid);
   if (body.copy_from) db.run('INSERT INTO price_list_items SELECT ?,item_id,ROUND(price*?,2) FROM price_list_items WHERE list_id=?', id, 1 + (Number(body.copy_pct) || 0) / 100, body.copy_from);
   return { id };
 });

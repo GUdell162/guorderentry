@@ -146,6 +146,8 @@ const MIGRATIONS = [
   // OTC price on items; the Salon price level is now called Wholesale
   `ALTER TABLE items ADD COLUMN otc_price REAL NOT NULL DEFAULT 0;
    UPDATE customer_accounts SET price_level='Wholesale' WHERE price_level='Salon';`,
+  // a price code can carry a % discount that every store on it gets automatically
+  `ALTER TABLE price_lists ADD COLUMN discount_pct REAL NOT NULL DEFAULT 0;`,
 ];
 let v = db.prepare('PRAGMA user_version').get().user_version;
 while (v < MIGRATIONS.length) { db.exec(MIGRATIONS[v]); v++; db.exec('PRAGMA user_version=' + v); }

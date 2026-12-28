@@ -46,7 +46,7 @@ function priceResolver(customerId) {
   db.all("SELECT * FROM deals WHERE active=1 AND (starts='' OR starts<=?) AND (ends='' OR ends>=?)", td, td).forEach(d => (deals.get(d.item_id) || deals.set(d.item_id, []).get(d.item_id)).push(d));
   if (customerId) {
     db.all('SELECT item_id,price FROM customer_prices WHERE customer_id=?', customerId).forEach(r => own.set(r.item_id, r.price));
-    db.all('SELECT a.*,l.name list_name FROM customer_accounts a LEFT JOIN price_lists l ON l.id=a.price_list_id WHERE a.customer_id=?', customerId).forEach(a => {
+    db.all('SELECT a.*,l.name list_name,l.discount_pct list_disc FROM customer_accounts a LEFT JOIN price_lists l ON l.id=a.price_list_id WHERE a.customer_id=?', customerId).forEach(a => {
       accts.set(a.manufacturer_id, a);
       if (a.price_list_id && !lists.has(a.price_list_id)) {
         const m = new Map(); db.all('SELECT item_id,price FROM price_list_items WHERE list_id=?', a.price_list_id).forEach(r => m.set(r.item_id, r.price));
@@ -59,7 +59,7 @@ function priceResolver(customerId) {
     const m = mfrs.get(item.manufacturer_id) || {}, a = accts.get(item.manufacturer_id), level = a && ['Wholesale', 'Salon', 'Redistributor', 'OTC'].includes(a.price_level) ? (a.price_level === 'Salon' ? 'Wholesale' : a.price_level) : 'Distributor';
     const salon = item.salon_price > 0 ? item.salon_price : (m.salon_multiple > 0 && item.base_price > 0 ? round2(item.base_price * m.salon_multiple) : 0);
     const dist = item.base_price > 0 ? item.base_price : (item.salon_price > 0 && m.salon_multiple > 0 ? round2(item.salon_price / m.salon_multiple) : 0);
-    const exempt = !!item.no_discount, disc = exempt ? 0 : (a && a.discount_pct) || 0, mult = 1 - disc / 100, dtag = '', dwhy = '';  // the account % is applied to the price but not spelled out in the price explanation
+    const exempt = !!item.no_discount, disc = exempt ? 0 : (a && (a.discount_pct || a.list_disc)) || 0, mult = 1 - disc / 100, dtag = '', dwhy = '';  // the account % is applied to the price but not spelled out in the price explanation
     const tl = (tiers.get(item.id) || []).map(t => ({ min_qty: t.min_qty, price: t.price }));
     const why = [], short = []; let price, source;
     if (own.has(item.id)) { price = own.get(item.id); source = 'Contract price'; why.push(`Contract price ${$(price)} set for this store`); short.push('Contract price'); }
