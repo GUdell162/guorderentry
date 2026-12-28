@@ -84,14 +84,14 @@ route('GET', '/api/me', ({ user }) => user ? { ...user, config: { repPriceEdit: 
 const MFR_NUM = ['min_order', 'commission_rate', 'freight_min', 'salon_multiple', 'deal_cap_pct'];
 const MFR_TEXT = ['code', 'email', 'phone', 'parent_vendor', 'freight_note', 'uom', 'pricing_structure', 'rules', 'address', 'city', 'state', 'zip', 'website', 'notes'];
 const withContacts = list => { const cs = db.all('SELECT * FROM manufacturer_contacts ORDER BY is_order DESC,id'); list.forEach(m => m.contacts = cs.filter(c => c.manufacturer_id === m.id)); return list; };
-route('GET', '/api/manufacturers', ({ user }) => withContacts(db.all('SELECT m.*,(SELECT COUNT(*) FROM items WHERE manufacturer_id=m.id AND active=1) item_count,(SELECT COUNT(*) FROM price_lists WHERE manufacturer_id=m.id) list_count FROM manufacturers m WHERE m.active=1 ORDER BY m.name'))
+route('GET', '/api/manufacturers', ({ user, query }) => withContacts(db.all('SELECT m.*,(SELECT COUNT(*) FROM items WHERE manufacturer_id=m.id AND active=1) item_count,(SELECT COUNT(*) FROM price_lists WHERE manufacturer_id=m.id) list_count FROM manufacturers m WHERE m.active=? ORDER BY m.name', isAdmin(user) && query.inactive ? 0 : 1))
   .map(m => { if (!isAdmin(user)) delete m.commission_rate; return m; }));
 route('GET', '/api/vendor-groups', () => db.all('SELECT * FROM vendor_groups ORDER BY name'));
 function saveMfr(body, contacts) {
   const f = [str(body.name), ...MFR_NUM.map(k => L.num(body[k]) || 0), ...MFR_TEXT.map(k => str(body[k]))];
   const cols = ['name', ...MFR_NUM, ...MFR_TEXT];
   let id = body.id;
-  if (id) db.run(`UPDATE manufacturers SET ${cols.map(c => c + '=?').join(',')},active=1 WHERE id=?`, ...f, id);
+  if (id) db.run(`UPDATE manufacturers SET ${cols.map(c => c + '=?').join(',')} WHERE id=?`, ...f, id);
   else id = Number(db.run(`INSERT INTO manufacturers(${cols.join(',')}) VALUES(${cols.map(() => '?').join(',')})`, ...f).lastInsertRowid);
   if (Array.isArray(contacts)) {
     db.run('DELETE FROM manufacturer_contacts WHERE manufacturer_id=?', id);
@@ -122,6 +122,8 @@ route('POST', '/api/manufacturers/import', ({ user, body }) => {
   });
   return { added, updated, skipped };
 });
+route('POST', '/api/manufacturers/:id/active', ({ user, params, body }) => { needAdmin(user); db.run('UPDATE manufacturers SET active=? WHERE id=?', body.active ? 1 : 0, params.id); return { ok: true }; });
+route('POST', '/api/customers/:id/active', ({ user, params, body }) => { needAdmin(user); db.run('UPDATE customers SET active=? WHERE id=?', body.active ? 1 : 0, params.id); return { ok: true }; });
 route('DELETE', '/api/manufacturers/:id', ({ user, params }) => { needAdmin(user); db.run('UPDATE manufacturers SET active=0 WHERE id=?', params.id); return { ok: true }; });
 
 /* ----- items ----- */
@@ -181,12 +183,12 @@ route('POST', '/api/deals', ({ user, body }) => {
 route('DELETE', '/api/deals/:id', ({ user, params }) => { needAdmin(user); db.run('DELETE FROM deals WHERE id=?', params.id); return { ok: true }; });
 
 /* ----- customers (retailers) ----- */
-route('GET', '/api/customers', ({ user }) => isAdmin(user)
-  ? db.all('SELECT c.*,u.name rep_name,(SELECT COUNT(*) FROM customer_prices WHERE customer_id=c.id) own_prices,(SELECT COUNT(*) FROM customer_accounts WHERE customer_id=c.id) accounts FROM customers c LEFT JOIN users u ON u.id=c.rep_id WHERE c.active=1 ORDER BY c.name')
+route('GET', '/api/customers', ({ user, query }) => isAdmin(user)
+  ? db.all('SELECT c.*,u.name rep_name,(SELECT COUNT(*) FROM customer_prices WHERE customer_id=c.id) own_prices,(SELECT COUNT(*) FROM customer_accounts WHERE customer_id=c.id) accounts FROM customers c LEFT JOIN users u ON u.id=c.rep_id WHERE c.active=? ORDER BY c.name', query.inactive ? 0 : 1)
   : db.all('SELECT c.*,u.name rep_name FROM customers c LEFT JOIN users u ON u.id=c.rep_id WHERE c.active=1 AND c.rep_id=? ORDER BY c.name', user.id).map(c => { delete c.notes; return c; }));  // office notes can mention discounts: salespeople never see them
 route('GET', '/api/customers/:id', ({ user, params }) => {
-  const c = db.get('SELECT * FROM customers WHERE id=? AND active=1', params.id);
-  if (!c || !canSeeCustomer(user, c)) throw notFound();
+  const c = db.get('SELECT * FROM customers WHERE id=?', params.id);
+  if (!c || !canSeeCustomer(user, c) || (!c.active && !isAdmin(user))) throw notFound();
   if (!isAdmin(user)) delete c.notes;
   c.accounts = db.all('SELECT a.*,m.name manufacturer_name FROM customer_accounts a JOIN manufacturers m ON m.id=a.manufacturer_id WHERE a.customer_id=? ORDER BY m.name', c.id);
   if (!isAdmin(user)) c.accounts.forEach(a => { delete a.price_list_id; delete a.discount_pct; delete a.redistributor; delete a.volume_floor; });
