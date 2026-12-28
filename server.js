@@ -132,7 +132,7 @@ route('DELETE', '/api/manufacturers/:id', ({ user, params }) => { needAdmin(user
   return { ok: true }; });
 
 /* ----- items ----- */
-const hideCosts = (user, o) => { if (!isAdmin(user)) { delete o.base_price; delete o.salon_price; delete o.redistributor_price; } return o; };
+const hideCosts = (user, o) => { if (!isAdmin(user)) { delete o.base_price; delete o.salon_price; delete o.redistributor_price; delete o.otc_price; } return o; };
 route('GET', '/api/items', ({ user, query }) => {
   const resolve = L.priceResolver(Number(query.customer) || 0);
   return db.all('SELECT i.*,m.name manufacturer_name FROM items i JOIN manufacturers m ON m.id=i.manufacturer_id WHERE i.active=1 AND m.active=1 ORDER BY m.name,i.sku').map(p => {
@@ -143,16 +143,16 @@ route('GET', '/api/items', ({ user, query }) => {
 route('POST', '/api/items', ({ user, body }) => {
   needAdmin(user);
   if (!str(body.sku) || !body.manufacturer_id) throw bad('Manufacturer and SKU are required');
-  const f = [body.manufacturer_id, str(body.sku), str(body.name), str(body.upc), str(body.category), str(body.unit), Math.max(1, parseInt(body.case_pack) || 1), Math.max(0, L.num(body.min_qty) || 1), Math.max(1, L.num(body.qty_multiple) || 1), L.num(body.msrp) || 0, str(body.image_url), L.num(body.base_price) || 0, L.num(body.salon_price) || 0, str(body.size), Math.max(0, L.num(body.pallet_qty) || 0), body.no_discount ? 1 : 0, L.num(body.redistributor_price) || 0];
+  const f = [body.manufacturer_id, str(body.sku), str(body.name), str(body.upc), str(body.category), str(body.unit), Math.max(1, parseInt(body.case_pack) || 1), Math.max(0, L.num(body.min_qty) || 1), Math.max(1, L.num(body.qty_multiple) || 1), L.num(body.msrp) || 0, str(body.image_url), L.num(body.base_price) || 0, L.num(body.salon_price) || 0, str(body.size), Math.max(0, L.num(body.pallet_qty) || 0), body.no_discount ? 1 : 0, L.num(body.redistributor_price) || 0, L.num(body.otc_price) || 0];
   try {
     return db.tx(() => {
       let id = body.id;
       if (id) {
         const old = db.get('SELECT * FROM items WHERE id=?', id);
-        db.run('UPDATE items SET manufacturer_id=?,sku=?,name=?,upc=?,category=?,unit=?,case_pack=?,min_qty=?,qty_multiple=?,msrp=?,image_url=?,base_price=?,salon_price=?,size=?,pallet_qty=?,no_discount=?,redistributor_price=?,active=1 WHERE id=?', ...f, id);
-        if (old) { L.logPrice(id, 'Distributor cost', old.base_price, f[11], 'Edited by hand'); L.logPrice(id, 'Salon cost', old.salon_price || null, f[12] || null, 'Edited by hand'); L.logPrice(id, 'Redistributor cost', old.redistributor_price || null, f[16] || null, 'Edited by hand'); }
+        db.run('UPDATE items SET manufacturer_id=?,sku=?,name=?,upc=?,category=?,unit=?,case_pack=?,min_qty=?,qty_multiple=?,msrp=?,image_url=?,base_price=?,salon_price=?,size=?,pallet_qty=?,no_discount=?,redistributor_price=?,otc_price=?,active=1 WHERE id=?', ...f, id);
+        if (old) { L.logPrice(id, 'Distributor cost', old.base_price, f[11], 'Edited by hand'); L.logPrice(id, 'Salon cost', old.salon_price || null, f[12] || null, 'Edited by hand'); L.logPrice(id, 'Redistributor cost', old.redistributor_price || null, f[16] || null, 'Edited by hand'); L.logPrice(id, 'OTC cost', old.otc_price || null, f[17] || null, 'Edited by hand'); }
       } else {
-        id = Number(db.run('INSERT INTO items(manufacturer_id,sku,name,upc,category,unit,case_pack,min_qty,qty_multiple,msrp,image_url,base_price,salon_price,size,pallet_qty,no_discount,redistributor_price) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', ...f).lastInsertRowid);
+        id = Number(db.run('INSERT INTO items(manufacturer_id,sku,name,upc,category,unit,case_pack,min_qty,qty_multiple,msrp,image_url,base_price,salon_price,size,pallet_qty,no_discount,redistributor_price,otc_price) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', ...f).lastInsertRowid);
         if (f[11]) L.logPrice(id, 'Distributor cost', null, f[11], 'New item');
       }
       if (Array.isArray(body.tiers)) {
@@ -216,7 +216,7 @@ route('POST', '/api/customers', ({ user, body }) => {
       if (body.ship_tos !== undefined) db.run('UPDATE customers SET ship_tos=? WHERE id=?', str(body.ship_tos), id);
       if (Array.isArray(body.accounts)) {
         db.run('DELETE FROM customer_accounts WHERE customer_id=?', id);
-        body.accounts.forEach(a => { if (a.manufacturer_id) db.run('INSERT OR REPLACE INTO customer_accounts(customer_id,manufacturer_id,account_no,price_list_id,discount_pct,terms,price_level,redistributor,volume_floor,instructions) VALUES(?,?,?,?,?,?,?,?,?,?)', id, a.manufacturer_id, str(a.account_no), a.price_list_id || null, L.num(a.discount_pct) || 0, str(a.terms), ['Salon', 'Redistributor'].includes(a.price_level) ? a.price_level : 'Distributor', a.redistributor ? 1 : 0, a.volume_floor ? 1 : 0, str(a.instructions)); });
+        body.accounts.forEach(a => { if (a.manufacturer_id) db.run('INSERT OR REPLACE INTO customer_accounts(customer_id,manufacturer_id,account_no,price_list_id,discount_pct,terms,price_level,redistributor,volume_floor,instructions) VALUES(?,?,?,?,?,?,?,?,?,?)', id, a.manufacturer_id, str(a.account_no), a.price_list_id || null, L.num(a.discount_pct) || 0, str(a.terms), ['Wholesale', 'Redistributor', 'OTC'].includes(a.price_level) ? a.price_level : a.price_level === 'Salon' ? 'Wholesale' : 'Distributor', a.redistributor ? 1 : 0, a.volume_floor ? 1 : 0, str(a.instructions)); });
       }
       if (Array.isArray(body.prices)) {
         db.run('DELETE FROM customer_prices WHERE customer_id=?', id);
@@ -264,17 +264,18 @@ route('POST', '/api/load', ({ user, body }) => {
     for (const r of arr('items')) {
       const mid = mfrId.get(str(r.manufacturer).toLowerCase()), sku = str(r.sku);
       if (!mid || !sku) { out.items.skipped++; if (out.problems.length < 20) out.problems.push('Item skipped (unknown manufacturer or no item number): ' + str(r.manufacturer) + ' / ' + sku); continue; }
-      const base = L.num(r.base_price) || 0, salon = L.num(r.salon_price) || 0, redis = L.num(r.redistributor_price) || 0, src = str(r.source, 'Initial data load'), k = mid + '|' + sku;
+      const base = L.num(r.base_price) || 0, salon = L.num(r.salon_price) || 0, redis = L.num(r.redistributor_price) || 0, otc = L.num(r.otc_price) || 0, src = str(r.source, 'Initial data load'), k = mid + '|' + sku;
       let id = have.get(k);
       if (!id) {
-        id = Number(db.run('INSERT INTO items(manufacturer_id,sku,name,upc,category,unit,size,case_pack,min_qty,qty_multiple,msrp,base_price,salon_price,redistributor_price) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)', mid, sku, str(r.name, sku), str(r.upc), str(r.category), str(r.unit), str(r.size), Math.max(1, parseInt(r.case_pack) || 1), Math.max(0, L.num(r.min_qty) || 1), Math.max(1, L.num(r.qty_multiple) || 1), L.num(r.msrp) || 0, base, salon, redis).lastInsertRowid);
+        id = Number(db.run('INSERT INTO items(manufacturer_id,sku,name,upc,category,unit,size,case_pack,min_qty,qty_multiple,msrp,base_price,salon_price,redistributor_price,otc_price) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', mid, sku, str(r.name, sku), str(r.upc), str(r.category), str(r.unit), str(r.size), Math.max(1, parseInt(r.case_pack) || 1), Math.max(0, L.num(r.min_qty) || 1), Math.max(1, L.num(r.qty_multiple) || 1), L.num(r.msrp) || 0, base, salon, redis, otc).lastInsertRowid);
         have.set(k, id); out.items.added++;
-        if (base) L.logPrice(id, 'Distributor cost', null, base, src); if (salon) L.logPrice(id, 'Salon cost', null, salon, src); if (redis) L.logPrice(id, 'Redistributor cost', null, redis, src);
+        if (base) L.logPrice(id, 'Distributor cost', null, base, src); if (salon) L.logPrice(id, 'Salon cost', null, salon, src); if (redis) L.logPrice(id, 'Redistributor cost', null, redis, src); if (otc) L.logPrice(id, 'OTC cost', null, otc, src);
       } else { // already there: fill in only a price that is still empty
-        const ex = db.get('SELECT base_price,salon_price,redistributor_price FROM items WHERE id=?', id); let filled = false;
+        const ex = db.get('SELECT base_price,salon_price,redistributor_price,otc_price FROM items WHERE id=?', id); let filled = false;
         if (base && !(ex.base_price > 0)) { db.run('UPDATE items SET base_price=? WHERE id=?', base, id); L.logPrice(id, 'Distributor cost', null, base, src); filled = true; }
         if (salon && !(ex.salon_price > 0)) { db.run('UPDATE items SET salon_price=? WHERE id=?', salon, id); L.logPrice(id, 'Salon cost', null, salon, src); filled = true; }
         if (redis && !(ex.redistributor_price > 0)) { db.run('UPDATE items SET redistributor_price=? WHERE id=?', redis, id); L.logPrice(id, 'Redistributor cost', null, redis, src); filled = true; }
+        if (otc && !(ex.otc_price > 0)) { db.run('UPDATE items SET otc_price=? WHERE id=?', otc, id); L.logPrice(id, 'OTC cost', null, otc, src); filled = true; }
         if (filled) out.items.filled++; else out.items.existing++;
       }
     }

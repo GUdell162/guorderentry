@@ -169,7 +169,7 @@ OD.periodRange = p => {
 
 /* ---- shell and routing ---- */
 OD.NAV = () => isAdmin()
-  ? [['orders', 'View Orders'], ['shop', 'New Order'], ['import', 'Import'], ['customers', 'Customers'], ['manufacturers', 'Manufacturers'], ['items', 'Items'], ['pricelists', 'Price Lists'], ['commissions', 'Commissions'], ['reports', 'Reports'], ['team', 'Team']]
+  ? [['orders', 'View Orders'], ['shop', 'New Order'], ['import', 'Import'], ['customers', 'Customers'], ['manufacturers', 'Manufacturers'], ['items', 'Items'], ['pricelists', 'Price Codes'], ['commissions', 'Commissions'], ['reports', 'Reports'], ['team', 'Team']]
   : [['shop', 'New Order'], ['orders', 'View Orders'], ['import', 'Import'], ['customers', 'Customers'], ['manufacturers', 'Manufacturers'], ['items', 'Items'], ['reports', 'Reports']];
 const PARENT = { editorder: 'orders', checkout: 'shop', pricelist: 'pricelists' };
 const route = () => { const p = (location.hash.replace(/^#\/?/, '') || '').split('/'); return { page: p[0] || '', arg: p[1] }; };

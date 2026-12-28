@@ -143,6 +143,9 @@ const MIGRATIONS = [
    ALTER TABLE customers ADD COLUMN ship_tos TEXT NOT NULL DEFAULT '';`,
   // a third price: Redistributor cost, used by accounts set to the Redistributor price level
   `ALTER TABLE items ADD COLUMN redistributor_price REAL NOT NULL DEFAULT 0;`,
+  // OTC price on items; the Salon price level is now called Wholesale
+  `ALTER TABLE items ADD COLUMN otc_price REAL NOT NULL DEFAULT 0;
+   UPDATE customer_accounts SET price_level='Wholesale' WHERE price_level='Salon';`,
 ];
 let v = db.prepare('PRAGMA user_version').get().user_version;
 while (v < MIGRATIONS.length) { db.exec(MIGRATIONS[v]); v++; db.exec('PRAGMA user_version=' + v); }
