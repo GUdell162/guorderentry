@@ -260,6 +260,21 @@ route('POST', '/api/load', ({ user, body }) => {
         saveMfr(m, null); out.manufacturers.existing++;
       } else { mfrId.set(key, saveMfr(r, r.contacts)); out.manufacturers.added++; }
     }
+    /* one-time corrections for data loaded by an earlier file: sub-brands become part of a parent manufacturer, and a few manufacturer fields and prices are overwritten */
+    const cor = body.corrections || {}; out.corrections = { merged_items: 0, prices_set: 0, manufacturers_set: 0 };
+    for (const mg of Array.isArray(cor.merge) ? cor.merge : []) {
+      const from = mfrId.get(str(mg.from).toLowerCase()), into = mfrId.get(str(mg.into).toLowerCase()); if (!from || !into || from === into) continue;
+      for (const it of db.all('SELECT id,sku,category FROM items WHERE manufacturer_id=?', from)) {
+        if (db.get('SELECT 1 x FROM items WHERE manufacturer_id=? AND sku=?', into, it.sku)) { if (out.problems.length < 20) out.problems.push('Not moved (item number already under ' + mg.into + '): ' + it.sku); continue; }
+        db.run('UPDATE items SET manufacturer_id=?,category=? WHERE id=?', into, it.category || str(mg.from), it.id); out.corrections.merged_items++;
+      }
+      if (!db.get('SELECT 1 x FROM items WHERE manufacturer_id=?', from) && !db.get('SELECT 1 x FROM orders WHERE manufacturer_id=?', from)) { db.run('DELETE FROM manufacturers WHERE id=?', from); mfrId.delete(str(mg.from).toLowerCase()); }
+    }
+    for (const mf of Array.isArray(cor.set_manufacturer) ? cor.set_manufacturer : []) {
+      const id = mfrId.get(str(mf.name).toLowerCase()); if (!id) continue;
+      const ex = db.get('SELECT * FROM manufacturers WHERE id=?', id), m = { ...ex }; [...MFR_NUM, ...MFR_TEXT].forEach(k => { if (mf[k] !== undefined) m[k] = mf[k]; });
+      saveMfr({ ...m, id }, null); out.corrections.manufacturers_set++;
+    }
     out.price_codes = { added: 0, existing: 0 };
     for (const r of arr('price_codes')) {
       const mid = mfrId.get(str(r.manufacturer).toLowerCase()), nm = str(r.name); if (!mid || !nm) continue;
@@ -286,6 +301,11 @@ route('POST', '/api/load', ({ user, body }) => {
       }
     }
     const repId = new Map(db.all('SELECT id,email FROM users').map(u => [u.email.toLowerCase(), u.id]));
+    for (const sp of Array.isArray(cor.set_prices) ? cor.set_prices : []) {   // overwrite a Distributor cost that an earlier file loaded wrongly
+      const mid = mfrId.get(str(sp.manufacturer).toLowerCase()), id = mid && have.get(mid + '|' + str(sp.sku)), np = L.num(sp.base_price) || 0; if (!id || !np) continue;
+      const was = db.get('SELECT base_price p FROM items WHERE id=?', id);
+      if (Math.abs((was.p || 0) - np) > 0.004) { db.run('UPDATE items SET base_price=? WHERE id=?', np, id); L.logPrice(id, 'Distributor cost', was.p > 0 ? was.p : null, np, str(sp.source, 'Corrected by data load')); out.corrections.prices_set++; }
+    }
     for (const c of arr('customers')) {
       const name = str(c.name), mt = str(c.mt_id), zip = str(c.zip); if (!name) continue;
       if ((mt && db.get('SELECT 1 x FROM customers WHERE mt_id=?', mt)) || (!mt && db.get("SELECT 1 x FROM customers WHERE lower(name)=lower(?) AND zip=? AND active=1", name, zip))) { out.customers.existing++; continue; }
