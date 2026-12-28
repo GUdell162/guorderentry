@@ -124,7 +124,12 @@ route('POST', '/api/manufacturers/import', ({ user, body }) => {
 });
 route('POST', '/api/manufacturers/:id/active', ({ user, params, body }) => { needAdmin(user); db.run('UPDATE manufacturers SET active=? WHERE id=?', body.active ? 1 : 0, params.id); return { ok: true }; });
 route('POST', '/api/customers/:id/active', ({ user, params, body }) => { needAdmin(user); db.run('UPDATE customers SET active=? WHERE id=?', body.active ? 1 : 0, params.id); return { ok: true }; });
-route('DELETE', '/api/manufacturers/:id', ({ user, params }) => { needAdmin(user); db.run('UPDATE manufacturers SET active=0 WHERE id=?', params.id); return { ok: true }; });
+/* Permanent delete. Only possible when nothing in the history uses the record; otherwise it is refused and Make inactive is the way to retire it. */
+const CANT_DELETE = 'This one has orders, invoices or checks on file, so it cannot be deleted. Use Make inactive instead.';
+route('DELETE', '/api/manufacturers/:id', ({ user, params }) => { needAdmin(user);
+  try { db.tx(() => { db.run('DELETE FROM price_lists WHERE manufacturer_id=?', params.id); db.run('DELETE FROM commission_rates WHERE manufacturer_id=?', params.id); db.run('DELETE FROM items WHERE manufacturer_id=?', params.id); db.run('DELETE FROM manufacturers WHERE id=?', params.id); }); }
+  catch (e) { if (/constraint/i.test(String(e.message))) throw bad(CANT_DELETE); throw e; }
+  return { ok: true }; });
 
 /* ----- items ----- */
 const hideCosts = (user, o) => { if (!isAdmin(user)) { delete o.base_price; delete o.salon_price; delete o.redistributor_price; } return o; };
@@ -282,7 +287,10 @@ route('POST', '/api/load', ({ user, body }) => {
   });
   return out;
 });
-route('DELETE', '/api/customers/:id', ({ user, params }) => { needAdmin(user); db.run('UPDATE customers SET active=0 WHERE id=?', params.id); return { ok: true }; });
+route('DELETE', '/api/customers/:id', ({ user, params }) => { needAdmin(user);
+  try { db.tx(() => db.run('DELETE FROM customers WHERE id=?', params.id)); }
+  catch (e) { if (/constraint/i.test(String(e.message))) throw bad(CANT_DELETE); throw e; }
+  return { ok: true }; });
 
 /* ----- price lists (one manufacturer's named price set, a "price code") ----- */
 route('GET', '/api/pricelists', ({ user }) => { needAdmin(user); return db.all('SELECT l.*,m.name manufacturer_name,(SELECT COUNT(*) FROM price_list_items WHERE list_id=l.id) items,(SELECT COUNT(*) FROM customer_accounts WHERE price_list_id=l.id) stores FROM price_lists l JOIN manufacturers m ON m.id=l.manufacturer_id ORDER BY m.name,l.name'); });
