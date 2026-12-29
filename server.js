@@ -196,6 +196,7 @@ route('GET', '/api/customers/:id', ({ user, params }) => {
   if (!c || !canSeeCustomer(user, c) || (!c.active && !isAdmin(user))) throw notFound();
   if (!isAdmin(user)) delete c.notes;
   c.accounts = db.all('SELECT a.*,m.name manufacturer_name FROM customer_accounts a JOIN manufacturers m ON m.id=a.manufacturer_id WHERE a.customer_id=? ORDER BY m.name', c.id);
+  const lb = db.get("SELECT buyer_name FROM orders WHERE customer_id=? AND buyer_name<>'' ORDER BY id DESC LIMIT 1", c.id); c.last_buyer = lb ? lb.buyer_name : '';  // order screen pre-fills the buyer from the last order
   if (!isAdmin(user)) c.accounts.forEach(a => { delete a.price_list_id; delete a.discount_pct; delete a.redistributor; delete a.volume_floor; });
   if (isAdmin(user)) c.prices = db.all('SELECT cp.item_id,p.sku,p.name,p.base_price,cp.price,m.name manufacturer_name FROM customer_prices cp JOIN items p ON p.id=cp.item_id JOIN manufacturers m ON m.id=p.manufacturer_id WHERE cp.customer_id=? ORDER BY m.name,p.sku', c.id);
   return c;
