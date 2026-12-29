@@ -125,6 +125,7 @@ OD.parseTable = text => { // spreadsheet text -> [{sku,name,size,unit,case_pack,
   else { const w = Math.max(...rows.slice(0, 5).map(r => r.length)); if (w < 2) return null; body = rows; cm = w >= 3 ? { sku: 0, name: 1, price: w - 1 } : { sku: 0, price: 1 }; }
   const out = [], at = (r, k) => (cm[k] != null ? r[cm[k]] || '' : '');
   const pn = v => { const n = num(v); return n != null && n > 0 ? n : null; };
+  const slash = (v, side) => { const m = String(v == null ? '' : v).trim().match(/^(\d+)\s*\/\s*(\d+)$/); return m ? pn(m[side + 1]) : pn(v); }; // "6/1" = minimum 6, inner pack 1
   let cat = '', nod = false;
   for (const r of body) {
     const sku = (r[cm.sku] || '').trim(), price = num(r[cm.price]);
@@ -134,7 +135,7 @@ OD.parseTable = text => { // spreadsheet text -> [{sku,name,size,unit,case_pack,
       if (cells.length === 1 && /[A-Za-z]/.test(cells[0]) && cm.sku != null) { nod = /no\s*line\s*discount/i.test(cells[0]); cat = cells[0].replace(/\*?\s*no\s*line\s*discount\s*\*?/i, '').replace(/[*]+/g, '').replace(/\s+/g, ' ').trim(); }
       continue;
     }
-    const row = { sku, name: at(r, 'name'), size: at(r, 'size'), price: round2(price), upc: at(r, 'upc'), msrp: num(at(r, 'msrp')), min_qty: pn(at(r, 'min_qty')), inner_pack: pn(at(r, 'inner_pack')), case_pack: pn(at(r, 'case_pack')), pallet_qty: pn(at(r, 'pallet_qty')), unit: at(r, 'unit'), salon: num(at(r, 'salon')), category: at(r, 'category') || cat, no_discount: nod };
+    const row = { sku, name: at(r, 'name'), size: at(r, 'size'), price: round2(price), upc: at(r, 'upc'), msrp: num(at(r, 'msrp')), min_qty: slash(at(r, 'min_qty'), 0), inner_pack: slash(at(r, 'inner_pack'), 1), case_pack: pn(at(r, 'case_pack')), pallet_qty: pn(at(r, 'pallet_qty')), unit: at(r, 'unit'), salon: num(at(r, 'salon')), category: at(r, 'category') || cat, no_discount: nod };
     const np = pn(at(r, 'new_price')), ns = pn(at(r, 'new_salon'));
     if (np) row.new_price = round2(np); if (ns) row.new_salon = round2(ns); if ((np || ns) && cm.new_eff) row.new_eff = cm.new_eff;
     out.push(row);
