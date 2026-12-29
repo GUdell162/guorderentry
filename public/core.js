@@ -102,6 +102,7 @@ function mapHeader(r) {
     else if (m.name == null && /^(name|description|desc\.?|item\s*name|item\s*description|product(\s*name|\s*description)?|title)$/.test(t)) m.name = i;
     else if (m.upc == null && /^(upc|barcode|ean|gtin)(\s*(code|#))?$/.test(t)) m.upc = i;
     else if (m.msrp == null && /^(msrp|retail|srp|suggested\s*retail|retail\s*price)$/.test(t)) m.msrp = i;
+    else if (m.min_qty == null && m.inner_pack == null && /^min\.?\s*(&|and|\/)\s*inner/.test(t)) { m.min_qty = i; m.inner_pack = i; } // one column that is both the minimum and the order multiple
     else if (m.min_qty == null && /^(min\.?\s*(qty|quantity)|minimum(\s*qty)?|moq|min\.?\s*order(\s*qty)?)$/.test(t)) m.min_qty = i;
     else if (m.inner_pack == null && /^(inner\s*pack|inner|inner\s*qty|inner\s*pk)$/.test(t)) m.inner_pack = i;
     else if (m.case_pack == null && /^(case\s*pack|case\s*qty|case\s*size|cs\s*pack|pack\s*size|master\s*pack|qty\s*(per|\/)\s*case)$/.test(t)) m.case_pack = i;
