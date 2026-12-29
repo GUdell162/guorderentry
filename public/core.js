@@ -132,10 +132,15 @@ OD.parseTable = text => { // spreadsheet text -> [{sku,name,size,unit,case_pack,
     if (!sku || price == null || price < 0) {
       // a section heading row ("HARD WAX BEADS", "WARMERS * No Line Discount"): one text cell, anything else blank or 0
       const cells = r.map(c => String(c).trim()).filter(c => c && !/^0(\.0+)?$/.test(c));
-      if (cells.length === 1 && /[A-Za-z]/.test(cells[0]) && cm.sku != null) { nod = /no\s*line\s*discount/i.test(cells[0]); cat = cells[0].replace(/\*?\s*no\s*line\s*discount\s*\*?/i, '').replace(/[*]+/g, '').replace(/\s+/g, ' ').trim(); }
+      if (cells.length === 1 && /[A-Za-z]/.test(cells[0]) && cm.sku != null) { nod = /no\s*line\s*d/i.test(cells[0]); cat = cells[0].replace(/\*?\s*no\s*line\s*d\w*\s*\*?/i, '').replace(/[*]+/g, '').replace(/\s+/g, ' ').trim(); }
       continue;
     }
     const row = { sku, name: at(r, 'name'), size: at(r, 'size'), price: round2(price), upc: at(r, 'upc'), msrp: num(at(r, 'msrp')), min_qty: slash(at(r, 'min_qty'), 0), inner_pack: slash(at(r, 'inner_pack'), 1), case_pack: pn(at(r, 'case_pack')), pallet_qty: pn(at(r, 'pallet_qty')), unit: at(r, 'unit'), salon: num(at(r, 'salon')), category: at(r, 'category') || cat, no_discount: nod };
+    // for the Ardell colour-solution sections, a name that never mentions its section ("Bottle" under GRAY MAGIC, "Light Brown Hair Fiber" under THICKFX) gets the section's brand put in front
+    if (cat && !at(r, 'category') && row.name && /^(thickfx|gray magic|unred|lock-in blonde|fastcolor accelerator|red gold corrector plus|777 perfector plus|colour off color stain remover)\b/i.test(cat)) {
+      const brand = cat.split(/\s+-\s+/)[0].trim(), words = brand.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2), nm = row.name.toLowerCase();
+      if (words.length && !words.some(w => nm.includes(w))) { const nice = brand === brand.toUpperCase() ? brand.toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase()).replace(/\bThickfx\b/, 'ThickFX').replace(/\bUnred\b/, 'UnRed') : brand; row.name = nice + ' ' + row.name + (row.size && /^bottle$/i.test(row.name) ? ' ' + row.size : ''); row.name_prefixed = true; }
+    }
     const np = pn(at(r, 'new_price')), ns = pn(at(r, 'new_salon'));
     if (np) row.new_price = round2(np); if (ns) row.new_salon = round2(ns); if ((np || ns) && cm.new_eff) row.new_eff = cm.new_eff;
     out.push(row);

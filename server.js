@@ -402,7 +402,7 @@ route('POST', '/api/prices/apply', ({ user, body }) => {
     if (body.updateDetails !== false) for (const r of body.rows || []) {
       const id = ids.get(L.nsku(r.sku)); if (!id) continue; const sets = [], vals = [];
       const put = (col, v) => { if (v !== '' && v != null) { sets.push(col + '=?'); vals.push(v); } };
-      put('size', str(r.size)); put('unit', str(r.unit)); put('upc', str(r.upc)); put('category', str(r.category));
+      if (r.name_prefixed) put('name', str(r.name)); put('size', str(r.size)); put('unit', str(r.unit)); put('upc', str(r.upc)); put('category', str(r.category));
       const cp = L.num(r.case_pack), ip = L.num(r.inner_pack), pq = L.num(r.pallet_qty), mq = L.num(r.min_qty);
       if (cp > 0) put('case_pack', Math.round(cp)); if (ip > 0) put('qty_multiple', ip); if (pq > 0) put('pallet_qty', pq); if (mq > 0) put('min_qty', mq);
       if (r.no_discount) put('no_discount', 1);
