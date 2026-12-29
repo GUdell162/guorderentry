@@ -62,6 +62,14 @@ function loadOrder(id, u) {
   return o;
 }
 
+/* the unit of sale is always written "each", never "Eaches" / "EA" */
+function normEach() {
+  db.run("UPDATE items SET unit='each' WHERE unit<>'each' AND lower(trim(unit)) IN ('ea','each','eaches')");
+  db.run("UPDATE manufacturers SET uom=REPLACE(REPLACE(REPLACE(uom,'Eaches','each'),'EACHES','each'),'eaches','each') WHERE lower(uom) LIKE '%eaches%'");
+  db.run("UPDATE manufacturers SET uom='each' WHERE lower(trim(uom)) IN ('ea','each') AND uom<>'each'");
+}
+normEach();
+
 /* ---------- routes ---------- */
 const routes = [];
 const route = (m, p, fn, pub) => routes.push([m, new RegExp('^' + p.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), fn, !!pub]);
@@ -667,6 +675,7 @@ http.createServer(async (req, res) => {
       if (req.method !== 'GET' && req.method !== 'DELETE' && req.headers['content-type'] && !/json/.test(req.headers['content-type'])) throw bad('JSON only');
       const body = req.method === 'POST' ? await readBody(req) : {};
       const out = await hit[2]({ req, res, user, body, params: url.pathname.match(hit[1]).groups || {}, query: Object.fromEntries(url.searchParams) });
+      if (req.method !== 'GET') normEach();
       return send(res, 200, out);
     }
     const root = path.join(__dirname, 'public');
