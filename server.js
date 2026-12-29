@@ -89,7 +89,7 @@ route('POST', '/api/logout', ({ req, res }) => {
 route('GET', '/api/me', ({ user }) => user ? { ...user, config: { repPriceEdit: REP_PRICE_EDIT, ai: !!process.env.ANTHROPIC_API_KEY, statuses: STATUSES } } : (() => { throw new HttpError(401, 'Sign in'); })(), true);
 
 /* ----- manufacturers ----- */
-const MFR_NUM = ['min_order', 'commission_rate', 'freight_min', 'salon_multiple', 'deal_cap_pct'];
+const MFR_NUM = ['min_order', 'commission_rate', 'freight_min', 'salon_multiple', 'deal_cap_pct', 'volume_cases'];
 const MFR_TEXT = ['code', 'email', 'phone', 'parent_vendor', 'freight_note', 'uom', 'pricing_structure', 'rules', 'address', 'city', 'state', 'zip', 'website', 'notes'];
 const withContacts = list => { const cs = db.all('SELECT * FROM manufacturer_contacts ORDER BY is_order DESC,id'); list.forEach(m => m.contacts = cs.filter(c => c.manufacturer_id === m.id)); return list; };
 route('GET', '/api/manufacturers', ({ user, query }) => withContacts(db.all('SELECT m.*,(SELECT COUNT(*) FROM items WHERE manufacturer_id=m.id AND active=1) item_count,(SELECT COUNT(*) FROM price_lists WHERE manufacturer_id=m.id) list_count FROM manufacturers m WHERE m.active=? ORDER BY m.name', isAdmin(user) && query.inactive ? 0 : 1))
@@ -140,7 +140,7 @@ route('DELETE', '/api/manufacturers/:id', ({ user, params }) => { needAdmin(user
   return { ok: true }; });
 
 /* ----- items ----- */
-const hideCosts = (user, o) => { if (!isAdmin(user)) { delete o.base_price; delete o.salon_price; delete o.redistributor_price; delete o.otc_price; } return o; };
+const hideCosts = (user, o) => { if (!isAdmin(user)) { delete o.base_price; delete o.salon_price; delete o.redistributor_price; delete o.otc_price; delete o.volume_price; } return o; };
 route('GET', '/api/items', ({ user, query }) => {
   const resolve = L.priceResolver(Number(query.customer) || 0);
   return db.all('SELECT i.*,m.name manufacturer_name FROM items i JOIN manufacturers m ON m.id=i.manufacturer_id WHERE i.active=1 AND m.active=1 ORDER BY m.name,i.sku').map(p => {
@@ -163,6 +163,7 @@ route('POST', '/api/items', ({ user, body }) => {
         id = Number(db.run('INSERT INTO items(manufacturer_id,sku,name,upc,category,unit,case_pack,min_qty,qty_multiple,msrp,image_url,base_price,salon_price,size,pallet_qty,no_discount,redistributor_price,otc_price) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', ...f).lastInsertRowid);
         if (f[11]) L.logPrice(id, 'Distributor cost', null, f[11], 'New item');
       }
+      if (body.volume_price !== undefined) db.run('UPDATE items SET volume_price=? WHERE id=?', Math.max(0, L.num(body.volume_price) || 0), id);
       if (Array.isArray(body.tiers)) {
         db.run('DELETE FROM price_tiers WHERE item_id=?', id);
         body.tiers.forEach(t => { const q = L.num(t.min_qty), p = L.num(t.price); if (q > 0 && p != null && p >= 0) db.run('INSERT OR REPLACE INTO price_tiers VALUES(?,?,?)', id, q, money(p)); });
@@ -287,8 +288,18 @@ route('POST', '/api/load', ({ user, body }) => {
     out.price_codes = { added: 0, existing: 0 };
     for (const r of arr('price_codes')) {
       const mid = mfrId.get(str(r.manufacturer).toLowerCase()), nm = str(r.name); if (!mid || !nm) continue;
-      if (db.get('SELECT 1 x FROM price_lists WHERE manufacturer_id=? AND lower(name)=lower(?)', mid, nm)) { out.price_codes.existing++; continue; }
-      db.run('INSERT INTO price_lists(manufacturer_id,name,effective,note,discount_pct,discount2_pct,base_list) VALUES(?,?,?,?,?,?,?)', mid, nm, L.today(), str(r.note), pct100(r.discount_pct), pct100(r.discount2_pct), baseList(r.base_list)); out.price_codes.added++;
+      let lid = (db.get('SELECT id FROM price_lists WHERE manufacturer_id=? AND lower(name)=lower(?)', mid, nm) || {}).id;
+      if (lid) out.price_codes.existing++;
+      else { lid = Number(db.run('INSERT INTO price_lists(manufacturer_id,name,effective,note,discount_pct,discount2_pct,base_list) VALUES(?,?,?,?,?,?,?)', mid, nm, L.today(), str(r.note), pct100(r.discount_pct), pct100(r.discount2_pct), baseList(r.base_list)).lastInsertRowid); out.price_codes.added++; }
+      // a price code can also carry its own price for each item (a Partner price list, say)
+      for (const x of Array.isArray(r.items) ? r.items : []) { const it = db.get('SELECT id FROM items WHERE manufacturer_id=? AND sku=?', mid, str(x.sku)), p = L.num(x.price); if (it && p > 0) { db.run('INSERT OR REPLACE INTO price_list_items(list_id,item_id,price) VALUES(?,?,?)', lid, it.id, L.round2(p)); out.price_codes.items = (out.price_codes.items || 0) + 1; } }
+    }
+    // volume pricing: the cases an order needs, and each item's volume price
+    out.volume = { manufacturers: 0, items: 0 };
+    for (const r of arr('volume_rules')) {
+      const mid = mfrId.get(str(r.manufacturer).toLowerCase()); if (!mid) continue;
+      db.run('UPDATE manufacturers SET volume_cases=? WHERE id=?', Math.max(0, L.num(r.cases) || 0), mid); out.volume.manufacturers++;
+      for (const x of Array.isArray(r.items) ? r.items : []) { const p = L.num(x.price); if (p > 0 && db.run('UPDATE items SET volume_price=? WHERE manufacturer_id=? AND sku=?', L.round2(p), mid, str(x.sku)).changes) out.volume.items++; }
     }
     const have = new Map(db.all('SELECT id,manufacturer_id,sku FROM items').map(i => [i.manufacturer_id + '|' + i.sku, i.id]));  // exact item number: look-alike numbers can be different products
     for (const r of arr('items')) {
@@ -402,7 +413,7 @@ route('POST', '/api/prices/apply', ({ user, body }) => {
     if (body.updateDetails !== false) for (const r of body.rows || []) {
       const id = ids.get(L.nsku(r.sku)); if (!id) continue; const sets = [], vals = [];
       const put = (col, v) => { if (v !== '' && v != null) { sets.push(col + '=?'); vals.push(v); } };
-      if (r.name_prefixed) put('name', str(r.name)); put('size', str(r.size)); put('unit', str(r.unit)); put('upc', str(r.upc)); put('category', str(r.category));
+      if (r.name_prefixed) put('name', str(r.name)); if (L.num(r.volume) > 0) put('volume_price', L.round2(L.num(r.volume))); put('size', str(r.size)); put('unit', str(r.unit)); put('upc', str(r.upc)); put('category', str(r.category));
       const cp = L.num(r.case_pack), ip = L.num(r.inner_pack), pq = L.num(r.pallet_qty), mq = L.num(r.min_qty);
       if (cp > 0) put('case_pack', Math.round(cp)); if (ip > 0) put('qty_multiple', ip); if (pq > 0) put('pallet_qty', pq); if (mq > 0) put('min_qty', mq);
       if (r.no_discount) put('no_discount', 1);

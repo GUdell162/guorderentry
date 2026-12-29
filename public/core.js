@@ -106,6 +106,8 @@ function mapHeader(r) {
     else if (m.min_qty == null && /^(min\.?\s*(qty|quantity)|minimum(\s*qty)?|moq|min\.?\s*order(\s*qty)?)$/.test(t)) m.min_qty = i;
     else if (m.inner_pack == null && /^(inner\s*pack|inner|inner\s*qty|inner\s*pk)$/.test(t)) m.inner_pack = i;
     else if (m.case_pack == null && /^(case\s*pack|case\s*qty|case\s*size|cs\s*pack|pack\s*size|master\s*pack|qty\s*(per|\/)\s*case)$/.test(t)) m.case_pack = i;
+    else if (m.volume == null && /^volume\s*(price|cost)/.test(t)) m.volume = i;
+    else if (m.partner == null && /^partner\s*(price|cost)/.test(t)) m.partner = i;
     else if (m.pallet_qty == null && /pallet/.test(t)) m.pallet_qty = i;
     else if (m.size == null && /^(size|sizes|item\s*size|product\s*size|volume|weight|size\s*\/\s*oz)$/.test(t)) m.size = i;
     else if (m.category == null && /^(category|dept|department|group|line|product\s*line)$/.test(t)) m.category = i;
@@ -113,7 +115,7 @@ function mapHeader(r) {
     else if (m.unit == null && /^(uom|unit|unit\s*of\s*measure|u\/m|pack)$/.test(t)) m.unit = i;
   });
   let best = -1, bs = 0;
-  r.forEach((c, i) => { const t = String(c).toLowerCase(); if (/^new\b/.test(t.trim()) || !/(price|cost|wholesale|whsl)/.test(t) || /(msrp|retail|srp|suggested|\bmap\b|salon)/.test(t)) return; const sc = /(distributor|dealer)/.test(t) ? 3 : /(wholesale|whsl|net|your|unit)/.test(t) ? 2 : 1; if (sc > bs) { bs = sc; best = i; } });
+  r.forEach((c, i) => { const t = String(c).toLowerCase(); if (/^new\b/.test(t.trim()) || !/(price|cost|wholesale|whsl)/.test(t) || /(msrp|retail|srp|suggested|\bmap\b|salon|volume|partner)/.test(t)) return; const sc = /(distributor|dealer)/.test(t) ? 3 : /(wholesale|whsl|net|your|unit)/.test(t) ? 2 : 1; if (sc > bs) { bs = sc; best = i; } });
   if (best >= 0) m.price = best; return m;
 }
 OD.parseTable = text => { // spreadsheet text -> [{sku,name,size,unit,case_pack,inner_pack,pallet_qty,price,salon,new_price,new_salon,new_eff,category,no_discount,...}], finding the header row and the columns by name
@@ -135,7 +137,7 @@ OD.parseTable = text => { // spreadsheet text -> [{sku,name,size,unit,case_pack,
       if (cells.length === 1 && /[A-Za-z]/.test(cells[0]) && cm.sku != null) { nod = /no\s*line\s*d/i.test(cells[0]); cat = cells[0].replace(/\*?\s*no\s*line\s*d\w*\s*\*?/i, '').replace(/[*]+/g, '').replace(/\s+/g, ' ').trim(); }
       continue;
     }
-    const row = { sku, name: at(r, 'name'), size: at(r, 'size'), price: round2(price), upc: at(r, 'upc'), msrp: num(at(r, 'msrp')), min_qty: slash(at(r, 'min_qty'), 0), inner_pack: slash(at(r, 'inner_pack'), 1), case_pack: pn(at(r, 'case_pack')), pallet_qty: pn(at(r, 'pallet_qty')), unit: at(r, 'unit'), salon: num(at(r, 'salon')), category: at(r, 'category') || cat, no_discount: nod };
+    const row = { sku, name: at(r, 'name'), size: at(r, 'size'), price: round2(price), upc: at(r, 'upc'), msrp: num(at(r, 'msrp')), min_qty: slash(at(r, 'min_qty'), 0), inner_pack: slash(at(r, 'inner_pack'), 1), case_pack: pn(at(r, 'case_pack')), pallet_qty: pn(at(r, 'pallet_qty')), unit: at(r, 'unit'), salon: num(at(r, 'salon')), volume: num(at(r, 'volume')), partner: num(at(r, 'partner')), category: at(r, 'category') || cat, no_discount: nod };
     // for the Ardell colour-solution sections, a name that never mentions its section ("Bottle" under GRAY MAGIC, "Light Brown Hair Fiber" under THICKFX) gets the section's brand put in front
     if (cat && !at(r, 'category') && row.name && /^(thickfx|gray magic|unred|lock-in blonde|fastcolor accelerator|red gold corrector plus|777 perfector plus|colour off color stain remover)\b/i.test(cat)) {
       const brand = cat.split(/\s+-\s+/)[0].trim(), words = brand.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2), nm = row.name.toLowerCase();

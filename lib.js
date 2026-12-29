@@ -109,6 +109,7 @@ function checkQty(item, qty) {
 }
 
 /* price a set of order lines [{item_id, qty}] for one store. Duplicate SKUs on the order are merged for volume tiers. */
+const $v = n => '$' + (Number(n) || 0).toFixed(2);
 function quoteLines(customerId, lines) {
   const resolve = priceResolver(customerId), items = new Map(), out = [];
   lines.forEach(l => { if (l.item_id && !items.has(l.item_id)) items.set(l.item_id, db.get('SELECT * FROM items WHERE id=?', l.item_id)); });
@@ -117,8 +118,22 @@ function quoteLines(customerId, lines) {
   lines.forEach((l, i) => {
     const it = items.get(l.item_id); if (!it) return out.push(null);
     const r = resolve(it, total.get(l.item_id));
-    out.push({ item_id: it.id, sku: it.sku, qty: adj[i].qty, flag: adj[i].flag, price: r.price, price_source: r.source, why: r.why, why_short: r.why_short, tiers: r.tiers, total_qty: total.get(l.item_id) });
+    out.push({ item_id: it.id, sku: it.sku, qty: adj[i].qty, flag: adj[i].flag, price: r.price, price_source: r.source, why: r.why, why_short: r.why_short, tiers: r.tiers, total_qty: total.get(l.item_id), _tiers_apply: r.tiers_apply, _exempt: !!it.no_discount });
   });
+  // volume price: once the order holds enough cases of a manufacturer's volume items, each of those items gets its volume price (if lower; no stacking)
+  const vm = new Map(); items.forEach(it => { if (it.volume_price > 0 && !vm.has(it.manufacturer_id)) vm.set(it.manufacturer_id, db.get('SELECT volume_cases FROM manufacturers WHERE id=?', it.manufacturer_id)); });
+  vm.forEach((m, mid) => {
+    if (!(m && m.volume_cases > 0)) return;
+    const seen = new Set(); let cases = 0;
+    out.forEach((o, i) => { const it = items.get(lines[i].item_id); if (!o || !it || it.manufacturer_id !== mid || !(it.volume_price > 0) || seen.has(it.id)) return; seen.add(it.id); cases += o.total_qty / Math.max(1, it.case_pack || 1); });
+    out.forEach((o, i) => {
+      const it = items.get(lines[i].item_id); if (!o || !it || it.manufacturer_id !== mid || !(it.volume_price > 0) || !o._tiers_apply || o._exempt || o.price_source === 'Contract price') return;
+      const need = m.volume_cases, vp = round2(it.volume_price);
+      if (cases >= need && vp < o.price) { o.price = vp; o.price_source = 'Volume price'; o.why = `Volume price ${$v(vp)}: ${Math.round(cases * 10) / 10} cases on this order (${need} needed)`; o.why_short = `Volume price (${need}+ cases)`; }
+      else if (cases < need && vp < o.price) { o.why = (o.why ? o.why + '. ' : '') + `Volume price ${$v(vp)} at ${need} cases on the order (${Math.round(cases * 10) / 10} so far)`; }
+    });
+  });
+  out.forEach(o => { if (o) { delete o._tiers_apply; delete o._exempt; } });
   return out;
 }
 function logPrice(itemId, kind, oldP, newP, source) {

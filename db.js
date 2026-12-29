@@ -146,6 +146,9 @@ const MIGRATIONS = [
   // OTC price on items; the Salon price level is now called Wholesale
   `ALTER TABLE items ADD COLUMN otc_price REAL NOT NULL DEFAULT 0;
    UPDATE customer_accounts SET price_level='Wholesale' WHERE price_level='Salon';`,
+  // volume price: an item's lower price once the order holds enough cases of the manufacturer's volume items
+  `ALTER TABLE items ADD COLUMN volume_price REAL NOT NULL DEFAULT 0;
+   ALTER TABLE manufacturers ADD COLUMN volume_cases REAL NOT NULL DEFAULT 0;`,
   // a price code can carry a % discount that every store on it gets automatically
   `ALTER TABLE price_lists ADD COLUMN discount_pct REAL NOT NULL DEFAULT 0;`,
   // a price code can take a second % off the already-discounted price (45% then 20%), and can fix the price list it discounts
