@@ -52,13 +52,13 @@ function orderNumber() {
   const r = db.get("SELECT MAX(CAST(SUBSTR(number,5) AS INTEGER)) m FROM orders WHERE number LIKE 'ORD-%'");
   return 'ORD-' + String((r && r.m || 0) + 1).padStart(5, '0');
 }
-const ORDER_SQL = `SELECT o.*,c.name customer_name,c.zip customer_zip,c.rep_id cust_rep,m.name manufacturer_name,m.freight_min,m.freight_note,COALESCE(NULLIF((SELECT group_concat(email,',') FROM manufacturer_contacts WHERE manufacturer_id=m.id AND is_order=1 AND email!=''),''),m.email) manufacturer_email,m.min_order,u.name rep_name
+const ORDER_SQL = `SELECT o.*,c.name customer_name,c.zip customer_zip,c.address customer_address,c.email customer_email,c.phone customer_phone,c.ship_tos customer_ship_tos,m.address mfr_address,m.city mfr_city,m.state mfr_state,m.zip mfr_zip,m.phone mfr_phone,m.uom mfr_uom,u.email rep_email,c.rep_id cust_rep,m.name manufacturer_name,m.freight_min,m.freight_note,COALESCE(NULLIF((SELECT group_concat(email,',') FROM manufacturer_contacts WHERE manufacturer_id=m.id AND is_order=1 AND email!=''),''),m.email) manufacturer_email,m.min_order,u.name rep_name
   FROM orders o JOIN customers c ON c.id=o.customer_id JOIN manufacturers m ON m.id=o.manufacturer_id LEFT JOIN users u ON u.id=o.rep_id`;
 function loadOrder(id, u) {
   const o = db.get(ORDER_SQL + ' WHERE o.id=?', id);
   if (!o) throw notFound();
   if (!isAdmin(u) && o.rep_id !== u.id && o.cust_rep !== u.id) throw forbidden();
-  o.lines = db.all('SELECT * FROM order_lines WHERE order_id=? ORDER BY id', id);
+  o.lines = db.all('SELECT l.*,COALESCE(i.upc,\'\') upc,COALESCE(i.unit,\'\') unit FROM order_lines l LEFT JOIN items i ON i.id=l.item_id WHERE l.order_id=? ORDER BY l.id', id);
   return o;
 }
 
